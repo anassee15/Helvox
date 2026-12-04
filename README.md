@@ -76,13 +76,46 @@ Feasibility study  →  Building permit  →  Financial study  →  Construction
 - **Retrieval:** vector store over regulations and procedure guides
 - **Frontend:** lightweight web app (voice + summary card + map)
 
+## Getting started
+
+Requirements: [uv](https://docs.astral.sh/uv/) and Node.js 22.12 or later.
+
+```bash
+cp .env.template .env   # only if you have no .env yet, then fill in LLM_API_KEY
+make install            # Python and npm dependencies
+make dev                # API on :8000, web app on http://localhost:5173
+```
+
+| Variable | Purpose |
+|---|---|
+| `LLM_API_KEY` | API key of the Apertus provider (Infomaniak by default) |
+| `LLM_BASE_URL`, `LLM_MODEL` | Optional: use another OpenAI-compatible provider |
+| `SKILDER_MCP_URL`, `SKILDER_API_KEY` | Optional: tools from our [Skilder](https://docs.skilder.ai) workspace over MCP. Without them, or if Skilder can't be reached, the agent answers without tools. Check with `PYTHONPATH=src uv run python scripts/test_skilder.py` |
+| `SKILDER_ROLE`, `SKILDER_SKILLS` | Optional: the role and skills (separated by `;`) learned for each request. Default: `Land Development Feasibility` with `Swiss parcel and cadastre lookup;Lausanne RPGA` |
+| `SKILDER_ALLOW_WRITE` | `true` also gives the agent the skills' write tools. Off by default |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Optional: tracing with Langfuse (cloud or self-hosted) |
+| `LANGFUSE_CAPTURE_CONTENT` | Message text is included in traces, so use test data. Set to `false` to mask it |
+| `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | Optional: speech for dictation, voice mode and "read aloud" (`/stt`, `/tts`). Without it the voice buttons are hidden and text chat works as usual |
+
+**API** (interactive docs on http://localhost:8000/docs)
+
+- `GET /health`: status and configured model
+- `POST /chat`: `{"messages": [{"role": "user", "content": "..."}]}` returns `{"reply", "sources", "mode"}`. `mode` is `fallback` when the model can't be reached. `tool_calls` lists the Skilder tools the agent called.
+- `POST /stt`: raw audio body (`Content-Type: audio/webm`, `audio/mp4`…) returns `{"text", "language"}`
+- `POST /tts`: `{"text": "..."}` returns MP3 audio. URLs and markup are removed before speaking. If it fails, the web app falls back to the browser's own voice
+
+```
+src/backend/    FastAPI app (api.py), Apertus client (llm.py), Skilder MCP client (skilder.py), tracing (tracing.py), token prices (pricing.py), agent and prompt (agent/), speech interface + ElevenLabs (speech/)
+src/frontend/   React + Vite chat interface with dictation and a full-screen voice mode (VoiceMode.jsx, audio.js)
+```
+
 ## Roadmap
 
 - [ ] Parcel lookup: address → EGRID → RDPPF extract
 - [ ] Zone rules for 2–3 demo parcels in Lausanne
 - [ ] Buildable-area and financing calculators
 - [ ] RAG over the PGA/MPGA regulations and procedure guides
-- [ ] Voice loop (STT → agent → TTS)
+- [x] Voice loop (STT → agent → TTS)
 - [ ] Summary card UI with sources
 - [ ] Demo script
 

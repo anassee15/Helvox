@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture Helvox</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical design note for a 4-person hackathon team, decision first
+   IDEA a Swiss timetable: strict left edge, thick black rules, one signal red for the live stream
+   PICTURE the request path drawn as two territories (voice at ElevenLabs, reasoning on public infra), then the demo screen itself, replayable
+   COLOUR white / near-black, ink, one grey, signal red #e4002b for the SSE stream and Apertus
+   TYPE Archivo 800 at width 112 for titles, Archivo for text, system mono for code
+   LAYOUT title + verdict across the top, diagram full width beneath; sections with headings in a left column; stacks under 900px */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f1f1f1);--mute:light-dark(#5e5e5e,#a5a5a5);--line:light-dark(#d8d8d8,#303030);--soft:light-dark(#f2f2f2,#1a1a1a);--red:light-dark(#e4002b,#ff4d68)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-stretch:112%;letter-spacing:-.02em;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,4.6vw,52px);font-weight:800;text-wrap:balance;max-width:20ch}
+h2{font-size:26px;font-weight:800;text-wrap:balance}
+h3{font-size:17px;font-weight:700}
+p{margin:0 0 12px;max-width:68ch}
+a{color:inherit}
+.lede{font-size:17px;margin-top:18px;max-width:72ch}
+.lede b{font-weight:700}
+.top{border-top:10px solid var(--ink)}
+nav.scroll{display:flex;gap:6px 22px;flex-wrap:nowrap;overflow-x:auto;padding:14px max(5vw,16px);border-bottom:1px solid var(--line);font-size:14px;font-weight:600}
+nav.scroll a{flex:none;text-decoration:none;padding:6px 0}
+nav.scroll a:hover{color:var(--red)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;background:var(--bg);z-index:5}}
+.sec{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:16px 48px;border-top:4px solid var(--ink);padding-top:22px}
+.sec>header p{color:var(--mute);font-size:14px;margin-top:10px}
+@media(max-width:900px){.sec{grid-template-columns:minmax(0,1fr)}}
+.small{font-size:13px;color:var(--mute)}
+figure{margin:24px 0 0}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:90ch}
+.scroll,pre{overflow-x:auto}
+svg.arch{display:block;width:100%;min-width:760px;height:auto;color:var(--ink)}
+.arch text{font:12px Archivo,Arial,sans-serif;fill:currentColor}
+.arch .h{font-size:13px;font-weight:800}
+.arch .b{font-weight:700}
+.arch .s{font-size:11px;fill:var(--mute)}
+.arch .rt{fill:var(--red);font-weight:700}
+.arch .box{fill:var(--bg);stroke:currentColor;stroke-width:1.5}
+.arch .pill{fill:var(--soft);stroke:var(--line)}
+.arch .pub{fill:var(--soft)}
+.arch .ap{fill:var(--bg);stroke:var(--red);stroke-width:2.5}
+.arch .eleven{fill:none;stroke:currentColor;stroke-dasharray:6 5}
+.arch .ln{stroke:currentColor;stroke-width:1.4;fill:none}
+.arch .lr{stroke:var(--red);stroke-width:2.6;fill:none}
+.arch .mk{fill:currentColor}.arch .mr{fill:var(--red)}
+/* mock-up */
+.mhead{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:12px;margin-bottom:16px}
+button{font:inherit;cursor:pointer}
+.btn{min-height:44px;padding:0 18px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);font-weight:700;border-radius:2px}
+.btn:hover{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.app{border:1px solid var(--line);border-top:4px solid var(--red);background:var(--bg);box-shadow:0 1px 0 var(--line)}
+.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 18px;border-bottom:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:8px;font-weight:800;font-stretch:112%;font-size:19px}
+.logo i{width:22px;height:22px;background:var(--red);display:inline-grid;place-items:center;color:#fff;font-style:normal;font-size:13px;border-radius:3px}
+.bar .st{margin-left:auto;font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px}
+.bar .st::before{content:"";width:8px;height:8px;border-radius:50%;background:#1f9d55}
+.lang{display:flex;gap:2px}.lang span{font-size:12px;font-weight:700;padding:3px 7px;border:1px solid var(--line)}.lang .on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.body{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+@media(max-width:860px){.body{grid-template-columns:minmax(0,1fr)}}
+.chat{padding:18px;display:flex;flex-direction:column;gap:14px;border-right:1px solid var(--line)}
+.msg{padding:12px 14px;border-radius:4px;font-size:15px}
+.msg p{margin:0}
+.user{align-self:flex-end;max-width:88%;background:var(--ink);color:var(--bg)}
+.via{display:block;font-size:12px;opacity:.75;margin-bottom:4px}
+.trace{border:1px solid var(--line);border-radius:4px;padding:10px 14px}
+.trace-h{display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:6px}
+.trace-h span{color:var(--mute);font-weight:400}
+#steps{list-style:none;margin:0;padding:0}
+#steps li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:2px 8px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+#steps li:first-child{border-top:0}
+#steps li.hid{display:none}
+#steps code{font:600 13px ui-monospace,Menlo,monospace}
+#steps .sum{grid-column:2;font-size:13px;color:var(--mute)}
+.ic{width:16px;height:16px;border-radius:50%;margin-top:3px;border:2px solid var(--ink);position:relative}
+li.done .ic{background:var(--ink)}
+li.done .ic::after{content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid var(--bg);border-width:0 2px 2px 0;transform:rotate(45deg)}
+li.running .ic{border-color:var(--red);border-right-color:transparent;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.bot{background:var(--soft)}
+.speak{display:flex;align-items:center;gap:3px;height:18px;margin-bottom:8px;font-size:12px;color:var(--mute)}
+.speak i{width:3px;height:6px;background:var(--red);border-radius:2px}
+.speak span{margin-left:6px}
+.speak.on i{animation:wave .9s ease-in-out infinite}
+.speak.on i:nth-child(2){animation-delay:.15s}.speak.on i:nth-child(3){animation-delay:.3s}.speak.on i:nth-child(4){animation-delay:.45s}.speak.on i:nth-child(5){animation-delay:.6s}
+@keyframes wave{50%{height:16px}}
+.srcs{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.srcs span{font-size:12px;border:1px solid var(--line);background:var(--bg);padding:3px 8px;border-radius:2px}
+.srcs.hid{visibility:hidden}
+.composer{display:flex;align-items:center;gap:10px;margin-top:auto;padding-top:6px}
+.mic{flex:none;width:56px;height:56px;border-radius:50%;border:0;background:var(--red);color:#fff;display:grid;place-items:center}
+.composer input{flex:1;font:inherit;font-size:16px;min-height:46px;padding:0 12px;border:1px solid var(--mute);background:var(--bg);color:var(--ink);border-radius:2px}
+.composer .btn{flex:none}
+.card{padding:18px;display:flex;flex-direction:column;gap:12px}
+.map{position:relative;height:170px;border:1px solid var(--line);overflow:hidden;background:var(--soft)}
+.map svg{position:absolute;inset:0;width:100%;height:100%}
+.map .cr{position:absolute;right:6px;bottom:4px;font-size:11px;color:var(--mute)}
+.map .pc{fill:var(--bg);stroke:var(--line)}.map .bd{fill:var(--line)}.map .rd{fill:var(--bg)}
+.map .sel{fill:color-mix(in srgb,var(--red) 16%,var(--bg));stroke:var(--red);stroke-width:2.5}
+.map text{font:11px Archivo,sans-serif;fill:var(--mute)}
+.card dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr)}
+.card dl>div{padding:9px 0;border-top:1px solid var(--line)}
+.card dt{font-size:13px;color:var(--mute)}
+.card dd{margin:0;font-weight:700}
+.card dd small{display:block;font-weight:400;font-size:13px;color:var(--mute)}
+.big{font-size:22px;font-stretch:112%;white-space:nowrap}
+.meter{position:relative;height:10px;background:var(--soft);margin:8px 0 4px;border:1px solid var(--line)}
+.meter b{position:absolute;top:0;bottom:0;background:var(--red)}
+.meter u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+.verdict{color:var(--red)}
+.wait{opacity:.18;filter:blur(1px);transition:opacity .3s,filter .3s}
+.note{margin-top:12px}
+.log{margin-top:22px}
+.log pre{background:var(--soft);border-left:4px solid var(--red);padding:12px 14px;font:12.5px/1.6 ui-monospace,Menlo,monospace;min-height:120px;margin:8px 0 0}
+/* timetable */
+.tt{list-style:none;margin:0;padding:0}
+.tt li{display:grid;grid-template-columns:minmax(0,150px) minmax(0,1fr);gap:4px 24px;padding:12px 0;border-top:1px solid var(--line)}
+.tt li:first-child{border-top:0;padding-top:0}
+.tt code{font:800 22px/1.1 Archivo,sans-serif;font-stretch:112%;white-space:nowrap}
+.tt .live code{color:var(--red)}
+.tt p{margin:0}
+@media(max-width:600px){.tt li{grid-template-columns:minmax(0,1fr)}}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-size:13px;color:var(--mute);font-weight:600;border-bottom:2px solid var(--ink);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:10px 10px 10px 0;vertical-align:top}
+td:first-child{font-weight:700}
+.v{white-space:nowrap;font-weight:700}
+.v.keep{color:var(--ink)}.v.chg{color:var(--red)}
+.trees{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+@media(max-width:760px){.trees{grid-template-columns:minmax(0,1fr)}}
+.tree{font:13px/1.65 ui-monospace,Menlo,monospace;background:var(--soft);padding:14px 16px;margin:8px 0 0;white-space:pre}
+.roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(12em,1fr));gap:12px;margin-top:20px}
+.roles div{border-top:3px solid var(--ink);padding-top:8px;font-size:14px}
+.roles b{display:block;font-size:15px}
+.code{margin-bottom:26px}
+.code .ch{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.code .ch p{margin:4px 0 0;font-size:14px;color:var(--mute)}
+.copy{min-height:36px;padding:0 12px;border:1px solid var(--ink);background:var(--bg);color:var(--ink);font-size:13px;font-weight:700;border-radius:2px}
+.code pre{background:var(--soft);padding:14px 16px;margin:8px 0 0;font:13px/1.55 ui-monospace,Menlo,monospace;border-left:4px solid var(--ink)}
+.code code{overflow-wrap:normal}
+@media(prefers-reduced-motion:reduce){li.running .ic,.speak.on i{animation:none}.wait{transition:none}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:block;border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;font-size:12px;color:var(--mute);font-weight:400}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band top">
+<div class="in">
+<h1>Helvox : un agent Apertus, un flux SSE, la voix en bordure</h1>
+<p class="lede"><b>Gardez React + FastAPI</b> : c'est déjà en place dans le repo et c'est le bon choix pour une démo avec trace en direct, fiche parcelle et micro. <b>Simplifiez le reste</b> : un seul agent Apertus avec 7 outils plutôt qu'un multi-agent, un petit RAG BM25 local, un seul endpoint <code>/chat</code> qui streame des événements typés, et ElevenLabs uniquement aux deux bouts (transcription à l'entrée, synthèse phrase par phrase à la sortie).</p>
+<figure>
+<div class="scroll">
+<svg class="arch" viewBox="0 0 1000 560" role="img" aria-label="Architecture : le navigateur parle à FastAPI ; à gauche la voix passe par ElevenLabs, à droite l'agent Apertus appelle les outils et les données officielles ; le flux SSE remonte vers le navigateur.">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mr" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="box" x="16" y="16" width="968" height="84"/>
+<text class="h" x="32" y="40">Navigateur · React (Vite)</text>
+<rect class="pill" x="40" y="52" width="130" height="32"/><text x="105" y="72" text-anchor="middle">Micro</text>
+<rect class="pill" x="200" y="52" width="130" height="32"/><text x="265" y="72" text-anchor="middle">Haut-parleur</text>
+<rect class="pill" x="540" y="52" width="120" height="32"/><text x="600" y="72" text-anchor="middle">Saisie texte</text>
+<rect class="pill" x="690" y="52" width="120" height="32"/><text x="750" y="72" text-anchor="middle">Trace + réponse</text>
+<rect class="pill" x="840" y="52" width="128" height="32"/><text x="904" y="72" text-anchor="middle">Fiche parcelle</text>
+<rect class="box" x="16" y="140" width="968" height="76"/>
+<text class="h" x="32" y="161">FastAPI · src/backend/api.py</text>
+<rect class="box" x="40" y="170" width="130" height="36"/><text class="b" x="105" y="193" text-anchor="middle">POST /stt</text>
+<rect class="box" x="200" y="170" width="130" height="36"/><text class="b" x="265" y="193" text-anchor="middle">POST /tts</text>
+<rect class="box" x="540" y="170" width="428" height="36"/><text class="b" x="754" y="193" text-anchor="middle">POST /chat → text/event-stream</text>
+<line class="ln" x1="85" y1="84" x2="85" y2="168" marker-end="url(#a)"/><text x="79" y="131" text-anchor="end">audio</text>
+<line class="ln" x1="125" y1="170" x2="125" y2="86" marker-end="url(#a)"/><text x="131" y="131">texte</text>
+<line class="ln" x1="245" y1="84" x2="245" y2="168" marker-end="url(#a)"/><text x="239" y="131" text-anchor="end">phrase</text>
+<line class="ln" x1="285" y1="170" x2="285" y2="86" marker-end="url(#a)"/><text x="291" y="131">mp3</text>
+<line class="ln" x1="600" y1="84" x2="600" y2="168" marker-end="url(#a)"/><text x="594" y="131" text-anchor="end">messages</text>
+<line class="lr" x1="750" y1="170" x2="750" y2="88" marker-end="url(#ar)"/><text class="rt" x="756" y="131">SSE step · token</text>
+<line class="lr" x1="904" y1="170" x2="904" y2="88" marker-end="url(#ar)"/><text class="rt" x="910" y="131">card</text>
+<rect class="eleven" x="16" y="256" width="464" height="108"/>
+<text class="h" x="32" y="278">ElevenLabs · démo uniquement</text>
+<rect class="box" x="40" y="294" width="130" height="50"/><text class="b" x="105" y="315" text-anchor="middle">Scribe</text><text class="s" x="105" y="333" text-anchor="middle">voix → texte</text>
+<rect class="box" x="200" y="294" width="130" height="50"/><text class="b" x="265" y="315" text-anchor="middle">TTS multilingue</text><text class="s" x="265" y="333" text-anchor="middle">texte → mp3</text>
+<text class="s" x="350" y="312">Ne reçoit que l'audio.</text><text class="s" x="350" y="328">Remplaçable : tout</text><text class="s" x="350" y="344">passe par speech/.</text>
+<line class="ln" x1="85" y1="206" x2="85" y2="292" marker-end="url(#a)"/><text x="79" y="244" text-anchor="end">audio</text>
+<line class="ln" x1="125" y1="294" x2="125" y2="208" marker-end="url(#a)"/><text x="131" y="244">texte</text>
+<line class="ln" x1="245" y1="206" x2="245" y2="292" marker-end="url(#a)"/><text x="239" y="244" text-anchor="end">phrase</text>
+<line class="ln" x1="285" y1="294" x2="285" y2="208" marker-end="url(#a)"/><text x="291" y="244">mp3</text>
+<text class="h" x="32" y="420">Frontière des données</text>
+<text x="32" y="446">→ ElevenLabs : l'audio, rien d'autre</text>
+<text x="32" y="470">→ Apertus : la conversation, l'adresse, les revenus</text>
+<text x="32" y="494">→ geo.admin, RDPPF : coordonnées et EGRID</text>
+<text x="32" y="518">Chiffres : calculateurs Python, jamais le LLM</text>
+<rect class="pub" x="520" y="240" width="464" height="304"/>
+<text class="h" x="536" y="262">Infrastructure publique et données ouvertes</text>
+<rect class="box" x="540" y="280" width="170" height="56"/><text class="b" x="625" y="303" text-anchor="middle">Agent</text><text class="s" x="625" y="322" text-anchor="middle">boucle tool-use ≤ 6 étapes</text>
+<rect class="ap" x="800" y="280" width="168" height="56"/><text class="b" x="884" y="303" text-anchor="middle">Apertus 70B</text><text class="s" x="884" y="322" text-anchor="middle">Infomaniak · Public AI</text>
+<line class="ln" x1="710" y1="298" x2="798" y2="298" marker-end="url(#a)"/><text class="s" x="755" y="291" text-anchor="middle">requête</text>
+<line class="ln" x1="800" y1="320" x2="712" y2="320" marker-end="url(#a)"/><text class="s" x="755" y="334" text-anchor="middle">tool_calls</text>
+<line class="ln" x1="600" y1="206" x2="600" y2="278" marker-end="url(#a)"/><text x="594" y="232" text-anchor="end">agent.run()</text>
+<line class="lr" x1="680" y1="280" x2="680" y2="210" marker-end="url(#ar)"/><text class="rt" x="686" y="232">Event</text>
+<path class="ln" d="M625 336V356M580 356H928M580 356V374M667 356V374M754 356V374M841 356V374M928 356V374"/>
+<g id="tools">
+<rect class="box" x="540" y="376" width="80" height="48"/><text class="b" x="580" y="396" text-anchor="middle">Parcelle</text><text class="s" x="580" y="413" text-anchor="middle">geo.admin</text>
+<rect class="box" x="627" y="376" width="80" height="48"/><text class="b" x="667" y="396" text-anchor="middle">RDPPF</text><text class="s" x="667" y="413" text-anchor="middle">rdppf.vd.ch</text>
+<rect class="box" x="714" y="376" width="80" height="48"/><text class="b" x="754" y="396" text-anchor="middle">Règles</text><text class="s" x="754" y="413" text-anchor="middle">JSON + art.</text>
+<rect class="box" x="801" y="376" width="80" height="48"/><text class="b" x="841" y="396" text-anchor="middle">RAG BM25</text><text class="s" x="841" y="413" text-anchor="middle">PGA · LATC</text>
+<rect class="box" x="888" y="376" width="80" height="48"/><text class="b" x="928" y="396" text-anchor="middle">Calculs</text><text class="s" x="928" y="413" text-anchor="middle">Python pur</text>
+</g>
+<line class="ln" x1="580" y1="424" x2="580" y2="462" marker-end="url(#a)"/>
+<line class="ln" x1="667" y1="424" x2="667" y2="462" marker-end="url(#a)"/>
+<line class="ln" x1="754" y1="424" x2="754" y2="462" marker-end="url(#a)"/>
+<line class="ln" x1="841" y1="424" x2="841" y2="462" marker-end="url(#a)"/>
+<rect class="box" x="540" y="464" width="186" height="64"/><text class="b" x="633" y="490" text-anchor="middle">API officielles</text><text class="s" x="633" y="510" text-anchor="middle">timeout 5 s · cache disque</text>
+<rect class="box" x="740" y="464" width="228" height="64"/><text class="b" x="854" y="490" text-anchor="middle">data/</text><text class="s" x="854" y="510" text-anchor="middle">cache · zones.json · corpus</text>
+</svg>
+</div>
+<figcaption>À gauche, la voix : chez ElevenLabs pour la démo, derrière une interface remplaçable. À droite, le raisonnement et les données, sur infrastructure publique. En rouge, le flux d'événements qui remonte jusqu'au navigateur pendant que l'agent travaille.</figcaption>
+</figure>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#maquette">Maquette</a><a href="#trajet">Trajet d'une question</a><a href="#choix">Vos choix, revus</a><a href="#structure">Structure du code</a><a href="#code">Code clé</a><a href="#plan">Plan sur 15 h</a><a href="#risques">Risques</a>
+</nav>
+
+<section class="band" id="maquette">
+<div class="in">
+<div class="mhead">
+<div><h2>Maquette : l'écran de la démo</h2><p class="small" style="margin-top:8px">Une colonne conversation (trace de l'agent, réponse lue à voix haute), une colonne fiche remplie par les outils.</p></div>
+<button class="btn" id="replay" type="button">Rejouer le flux SSE</button>
+</div>
+<div class="app">
+<div class="bar">
+<span class="logo"><i>H</i>Helvox</span>
+<span class="lang" aria-label="Langue détectée"><span class="on">FR</span><span>DE</span><span>IT</span></span>
+<span class="st">Apertus 70B · Infomaniak</span>
+</div>
+<div class="body">
+<div class="chat">
+<div class="msg user"><span class="via">Voix · transcrit par Scribe</span><p>Est-ce que je peux construire une maison sur ma parcelle au chemin du Levant 14 à Lausanne ? J'ai 250 000 francs de fonds propres et 180 000 francs de revenu annuel.</p></div>
+<div class="trace"><div class="trace-h">L'agent travaille <span>5 appels d'outils</span></div><ol id="steps"></ol></div>
+<div class="msg bot"><div class="speak" id="speak"><i></i><i></i><i></i><i></i><i></i><span>Lecture vocale</span></div><p id="answer"></p>
+<div class="srcs" id="srcs"><span>Extrait RDPPF</span><span>PGA Lausanne 2006</span><span>LATC</span><span>vd.ch · permis de construire</span></div></div>
+<form class="composer" id="composer">
+<button class="mic" type="button" id="mic" aria-label="Cliquer pour parler"><svg width="22" height="26" viewBox="0 0 22 26" aria-hidden="true"><rect x="6" y="1" width="10" height="15" rx="5" fill="#fff"/><path d="M2 12a9 9 0 0 0 18 0M11 21v4" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg></button>
+<input id="q" type="text" placeholder="Ou tapez votre question…" aria-label="Votre question">
+<button class="btn" type="submit">Envoyer</button>
+</form>
+</div>
+<aside class="card" aria-label="Fiche parcelle">
+<div class="map" data-k="c1">
+<svg viewBox="0 0 360 170" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<polygon class="rd" points="0,100 360,92 360,122 0,128"/>
+<polygon class="pc" points="8,6 92,4 96,94 12,98"/><rect class="bd" x="30" y="30" width="40" height="34"/>
+<polygon class="pc" points="98,4 176,2 180,92 102,94"/><rect class="bd" x="118" y="22" width="44" height="46"/>
+<polygon class="sel" points="182,2 264,0 266,90 186,92"/>
+<polygon class="pc" points="270,0 356,0 358,88 272,90"/><rect class="bd" x="290" y="28" width="46" height="36"/>
+<polygon class="pc" points="0,134 84,132 86,170 0,170"/><rect class="bd" x="20" y="142" width="40" height="28"/>
+<polygon class="pc" points="90,132 196,130 198,170 92,170"/><rect class="bd" x="120" y="140" width="52" height="30"/>
+<polygon class="pc" points="202,130 286,128 288,170 204,170"/>
+<polygon class="pc" points="292,128 360,126 360,170 294,170"/><rect class="bd" x="306" y="138" width="40" height="32"/>
+<text x="12" y="117">Ch. du Levant</text>
+<circle cx="226" cy="46" r="6" class="mr" fill="currentColor" style="fill:var(--red)"/>
+<line x1="12" y1="160" x2="62" y2="160" stroke="currentColor" stroke-width="2" style="color:var(--mute)"/><text x="12" y="154">20 m</text>
+</svg>
+<span class="cr">Fond : map.geo.admin.ch</span>
+</div>
+<div data-k="c1"><h3>Chemin du Levant 14, Lausanne</h3><p class="small" style="margin:4px 0 0">EGRID CH 7356 4428 1190 · parcelle 812 m²</p></div>
+<dl>
+<div data-k="c2"><dt>Zone (RDPPF)</dt><dd>Zone mixte de moyenne densité<small>2 restrictions : degré de sensibilité au bruit II, limite des constructions</small></dd></div>
+<div data-k="c4"><dt>Surface de plancher constructible</dt><dd><span class="big">≈ 406 m²</span><small>IUS 0,5 × 812 m² · PGA, article cité · buildable.py</small></dd></div>
+<div data-k="c4"><dt>Budget de construction</dt><dd><span class="big">CHF 0,9–1,1 M</span><small>fourchette CHF/m² · constants.py</small></dd></div>
+<div data-k="c5"><dt>Financement</dt><dd><span class="verdict">Tenable jusqu'à ≈ CHF 1,05 M</span>
+<div class="meter" aria-hidden="true"><b style="left:54%;width:14%"></b><u style="left:66%"></u></div>
+<small>Charges théoriques 27–34 % du revenu brut, limite 33 % · fonds propres 250 000 ≥ 20 % · mortgage.py</small></dd></div>
+<div data-k="c5"><dt>Prochaine étape</dt><dd>Demande préalable<small>Commune de Lausanne, service des permis de construire</small></dd></div>
+</dl>
+</aside>
+</div>
+</div>
+<p class="small note">Exemple fictif : adresse, EGRID, valeurs de zone et montants ne servent qu'à la maquette. Cliquez sur le micro ou « Envoyer » pour rejouer.</p>
+<div class="log"><h3>Ce que reçoit le navigateur sur <code>/chat</code></h3><pre id="log" aria-live="off"></pre></div>
+</div>
+</section>
+
+<section class="band" id="trajet">
+<div class="in sec">
+<header><h2>Trajet d'une question</h2><p>Un seul endpoint streamé. Le mode texte entre directement à <code>/chat</code>.</p></header>
+<ol class="tt">
+<li><code>micro</code><p>Clic pour parler, clic pour envoyer. <code>MediaRecorder</code> produit un blob webm (mp4 sur Safari).</p></li>
+<li><code>/stt</code><p>FastAPI passe l'audio à Scribe et renvoie <code>{text, language}</code>. Le texte s'affiche comme message de l'utilisateur, on voit ce qui a été compris.</p></li>
+<li><code>/chat</code><p>POST de l'historique. FastAPI ouvre une réponse <code>text/event-stream</code> et itère sur <code>agent.run()</code>.</p></li>
+<li class="live"><code>step</code><p>Chaque appel d'outil, <code>running</code> puis <code>done</code>, avec ses sources. C'est la trace « regardez l'agent réfléchir » qui montre la profondeur agentique.</p></li>
+<li class="live"><code>card</code><p>Les outils, pas le LLM, poussent les valeurs de la fiche : zone, surface, budget, verdict. Aucun chiffre de la fiche ne passe par Apertus.</p></li>
+<li class="live"><code>token</code><p>La réponse finale d'Apertus arrive par morceaux. Le front l'affiche et la découpe en phrases.</p></li>
+<li><code>/tts</code><p>Une requête par phrase, lancée dès que la phrase est complète, lues à la suite. La voix démarre après la première phrase ; si ElevenLabs tombe, le texte continue.</p></li>
+<li class="live"><code>done</code><p>Sources dédupliquées et mode (<code>agent</code>, <code>pipeline</code> ou <code>fallback</code>).</p></li>
+</ol>
+</div>
+</section>
+
+<section class="band" id="choix">
+<div class="in sec">
+<header><h2>Vos choix, revus</h2><p>Garder ce qui est en place, couper ce qui coûte des heures sans apparaître dans les 3 minutes.</p></header>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Proposition</th><th>Verdict</th><th>Pourquoi</th></tr></thead>
+<tbody>
+<tr><td>React + FastAPI</td><td><span class="v keep">Garder</span></td><td>Déjà en place (Vite, proxy <code>/api</code>, <code>/chat</code>, <code>make dev</code>). Streamlit ou Gradio iraient plus vite au départ mais rendent mal la trace en direct, la fiche et le micro, et l'UX est jugée.</td></tr>
+<tr><td>Multi-agent Apertus</td><td><span class="v chg">Un agent, 7 outils</span></td><td>Chaque agent ajoute des allers-retours sur un 70B (latence) et des prompts de coordination qui cassent. La profondeur agentique se voit dans la trace : parcelle → zone → règles → calculs → financement, choisis par l'agent. Si Apertus gère mal les tool calls : <code>pipeline.py</code> déterministe, mêmes événements.</td></tr>
+<tr><td>RAG</td><td><span class="v keep">Oui, petit</span></td><td>BM25 local (<code>rank-bm25</code>) sur des extraits PGA, LATC et guides de procédure, chacun avec sa référence d'article. Pas de base vectorielle. Les valeurs chiffrées des zones viennent d'un JSON structuré, jamais du RAG.</td></tr>
+<tr><td>Réponse streamée</td><td><span class="v chg">SSE sur POST</span></td><td>Événements typés lus avec <code>fetch</code> + <code>ReadableStream</code>. Pas de WebSocket : le client n'envoie rien pendant la réponse. <code>EventSource</code> ne fait pas de POST.</td></tr>
+<tr><td>Entrée voix</td><td><span class="v chg">Enregistrer, puis /stt</span></td><td>Un appel Scribe par question. Pas de transcription temps réel : plus simple, et plus fiable sur le Wi-Fi du salon.</td></tr>
+<tr><td>Sortie voix</td><td><span class="v chg">TTS par phrase</span></td><td>Le front découpe le texte streamé et appelle <code>/tts</code> par phrase. La clé reste côté serveur, la voix ne bloque jamais le texte.</td></tr>
+<tr><td>Agent conversationnel ElevenLabs</td><td><span class="v chg">Écarter</span></td><td>Il orchestrerait le dialogue chez ElevenLabs : c'est l'inverse du pitch, qui place le raisonnement sur infrastructure publique.</td></tr>
+<tr><td>LangChain, LangGraph</td><td><span class="v chg">Écarter</span></td><td>Une boucle de 50 lignes se lit, s'audite et se débogue à 2 h du matin. L'auditabilité fait partie de l'argument « public AI ».</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band" id="structure">
+<div class="in sec">
+<header><h2>Structure du code</h2><p>On garde <code>src/backend</code> et <code>src/frontend</code>. La séparation agent / outils / calculateurs / voix tient dans les dossiers.</p></header>
+<div>
+<div class="trees">
+<div><h3>Backend</h3><pre class="tree">src/backend/
+  api.py         /health  /chat (SSE)  /stt  /tts
+  schemas.py     Message, Source, Event
+  llm.py         client Apertus : stream_step()
+  fetch.py       get_json() : timeout + cache disque
+  agent/
+    __init__.py  run() : boucle, ou pipeline si
+                 AGENT_MODE=pipeline
+    loop.py      boucle tool-use (≤ 6 étapes)
+    pipeline.py  secours déterministe
+    prompt.md
+  tools/
+    __init__.py  registre @tool, execute()
+    parcel.py    lookup_parcel (geo.admin)
+    rdppf.py     get_restrictions
+    rules.py     get_zone_rules (zones.json)
+    search.py    search_regulations,
+                 search_procedures (BM25)
+    finance.py   estimate_project,
+                 check_mortgage
+  calculators/   Python pur, testé
+    constants.py buildable.py
+    cost.py      mortgage.py
+  speech/
+    __init__.py  get_stt(), get_tts()
+    base.py      Protocol STT / TTS
+    elevenlabs.py</pre></div>
+<div><h3>Frontend et données</h3><pre class="tree">src/frontend/src/
+  App.jsx        2 colonnes, état du tour
+  api.js         streamChat(), transcribe()
+  speech.js      createSpeaker() : TTS
+                 phrase par phrase
+  hooks/
+    useChat.js   événement SSE → état
+    useRecorder.js
+  components/
+    Composer.jsx   micro + texte
+    Message.jsx    bulle + sources
+    AgentTrace.jsx étapes en direct
+    SummaryCard.jsx
+    ParcelMap.jsx  iframe map.geo.admin,
+                   image locale hors ligne
+
+data/
+  demo_parcels.json
+  cache/geo/  cache/rdppf/
+  replays/     flux SSE enregistrés
+  rules/lausanne_zones.json
+  corpus/*.jsonl  {text, ref, url}
+scripts/build_corpus.py
+tests/          calculators, parseurs</pre></div>
+</div>
+<div class="roles">
+<div><b>Agent</b>llm.py, agent/, prompt.md, tools/__init__.py, test du tool calling</div>
+<div><b>Données</b>parcel.py, rdppf.py, rules.py, calculators/, cache des 3 parcelles</div>
+<div><b>Front</b>composants, useChat, trace, fiche, carte</div>
+<div><b>Voix et RAG</b>speech/, /stt, /tts, speech.js, search.py, corpus</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="code">
+<div class="in sec">
+<header><h2>Code clé</h2><p>Les fichiers qui fixent les contrats entre les 4 rôles. À écrire en premier, le reste s'y branche.</p></header>
+<div>
+<div class="code"><div class="ch"><div><h3>tools/__init__.py</h3><p>Le contrat d'un outil : arguments pydantic, résultat avec sources et patch de fiche.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code>"""Registre des outils. Un outil = args pydantic -&gt; ToolResult avec sources."""
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from pydantic import BaseModel
+
+from backend.schemas import Source
+
+
+class ToolResult(BaseModel):
+    data: dict[str, Any]          # ce que lit Apertus
+    sources: list[Source]         # ce que l'agent doit citer
+    card: dict[str, Any] = {}     # patch de la fiche : valeurs calculées, jamais du LLM
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    args: type[BaseModel]
+    fn: Callable[[Any], ToolResult]
+
+    def schema(self) -&gt; dict:
+        return {"type": "function", "function": {
+            "name": self.name, "description": self.description,
+            "parameters": self.args.model_json_schema()}}
+
+
+TOOLS: dict[str, Tool] = {}
+
+
+def tool(name: str, description: str, args: type[BaseModel]):
+    def register(fn):
+        TOOLS[name] = Tool(name, description, args, fn)
+        return fn
+    return register
+
+
+def execute(name: str, raw_args: str) -&gt; ToolResult:
+    t = TOOLS.get(name)
+    if t is None:
+        return ToolResult(data={"error": f"outil inconnu : {name}"}, sources=[])
+    try:
+        return t.fn(t.args.model_validate_json(raw_args or "{}"))
+    except Exception as e:  # args invalides, API en panne : l'agent lit l'erreur et s'adapte
+        return ToolResult(data={"error": str(e)}, sources=[])
+
+
+# L'import enregistre les outils.
+from backend.tools import finance, parcel, rdppf, rules, search  # noqa: E402,F401</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>tools/finance.py</h3><p>Un outil = une enveloppe fine autour d'un calculateur pur.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code>from pydantic import BaseModel, Field
+
+from backend.calculators import mortgage
+from backend.schemas import Source
+from backend.tools import ToolResult, tool
+
+
+class MortgageArgs(BaseModel):
+    price_chf: float = Field(gt=0, description="Coût total du projet")
+    equity_chf: float = Field(ge=0)
+    income_chf: float = Field(gt=0, description="Revenu brut annuel du ménage")
+
+
+@tool("check_mortgage",
+      "Vérifie les fonds propres (20 %) et les charges théoriques (max 33 % du revenu brut).",
+      MortgageArgs)
+def check_mortgage(a: MortgageArgs) -&gt; ToolResult:
+    r = mortgage.check(a.price_chf, a.equity_chf, a.income_chf)  # {value, inputs, formula, source}
+    return ToolResult(data=r, sources=[Source(**r["source"])], card={"financing": r})</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>llm.py : stream_step()</h3><p>Un appel Apertus streamé : le texte part tout de suite, les tool calls sont rassemblés à la fin. <code>client()</code> est l'<code>OpenAI(...)</code> déjà présent dans llm.py.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code>def stream_step(history: list[dict], tools: list[dict]) -&gt; Iterator[tuple[str, Any]]:
+    """Émet ("text", delta) au fil de l'eau, puis une fois ("tool_calls", [...]).
+    Une liste vide veut dire que la réponse finale vient d'être streamée."""
+    calls: dict[int, dict] = {}
+    try:
+        stream = client().chat.completions.create(
+            model=model_name(), messages=history, tools=tools,
+            temperature=0, max_tokens=800, stream=True)
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta.content:
+                yield "text", delta.content
+            for tc in delta.tool_calls or []:
+                c = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
+                c["id"] = tc.id or c["id"]
+                if tc.function:
+                    c["name"] += tc.function.name or ""
+                    c["args"] += tc.function.arguments or ""
+    except Exception as e:  # réseau, auth, timeout
+        raise LLMUnavailable(f"{type(e).__name__}: {e}") from e
+    yield "tool_calls", list(calls.values())</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>agent/loop.py</h3><p>La boucle entière. Elle produit des <code>Event</code>, ne connaît ni HTTP ni React.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code>from collections.abc import Iterator
+from pathlib import Path
+
+from backend import llm
+from backend.schemas import Event, Message
+from backend.tools import TOOLS, execute
+
+SYSTEM_PROMPT = (Path(__file__).parent / "prompt.md").read_text(encoding="utf-8")
+MAX_STEPS = 6
+
+
+def run(messages: list[Message]) -&gt; Iterator[Event]:
+    history = [{"role": "system", "content": SYSTEM_PROMPT},
+               *(m.model_dump() for m in messages)]
+    schemas = [t.schema() for t in TOOLS.values()]
+    sources = {}
+    for _ in range(MAX_STEPS):
+        calls = []
+        for kind, value in llm.stream_step(history, schemas):
+            if kind == "text":
+                yield Event(type="token", data={"text": value})
+            else:
+                calls = value
+        if not calls:
+            break  # la réponse finale est déjà partie en tokens
+        history.append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": c["id"], "type": "function",
+             "function": {"name": c["name"], "arguments": c["args"]}} for c in calls]})
+        for c in calls:
+            yield Event(type="step", data={"id": c["id"], "tool": c["name"], "status": "running"})
+            result = execute(c["name"], c["args"])
+            sources.update({s.url: s for s in result.sources})
+            yield Event(type="step", data={
+                "id": c["id"], "status": "error" if "error" in result.data else "done",
+                "sources": [s.model_dump() for s in result.sources]})
+            if result.card:
+                yield Event(type="card", data=result.card)
+            history.append({"role": "tool", "tool_call_id": c["id"],
+                            "content": result.model_dump_json(include={"data", "sources"})})
+    else:
+        yield Event(type="token", data={"text": "Je n'ai pas pu terminer l'analyse. "
+                                         "Adressez-vous à la Commune de Lausanne."})
+    yield Event(type="done", data={"mode": "agent",
+                                   "sources": [s.model_dump() for s in sources.values()]})</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>schemas.py et api.py</h3><p>L'événement et les trois routes. <code>/stt</code> demande la dépendance <code>python-multipart</code>.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code># schemas.py
+class Event(BaseModel):
+    type: Literal["step", "card", "token", "done"]
+    data: dict
+
+    def sse(self) -&gt; str:
+        return f"event: {self.type}\ndata: {json.dumps(self.data, ensure_ascii=False)}\n\n"
+
+
+# api.py
+@app.post("/chat")
+def chat(request: ChatRequest) -&gt; StreamingResponse:
+    def events():
+        try:
+            for event in agent.run(request.messages):
+                yield event.sse()
+        except llm.LLMUnavailable as e:
+            logger.warning("LLM unavailable: %s", e)
+            yield Event(type="token", data={"text": FALLBACK_REPLY}).sse()
+            yield Event(type="done", data={"mode": "fallback", "sources": []}).sse()
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/stt")
+def stt(audio: UploadFile) -&gt; Transcript:
+    return speech.get_stt().transcribe(audio.file.read(), audio.content_type or "audio/webm")
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=800)
+
+
+@app.post("/tts")
+def tts(request: SpeakRequest) -&gt; StreamingResponse:
+    return StreamingResponse(speech.get_tts().speak(request.text), media_type="audio/mpeg")</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>speech/base.py et speech/elevenlabs.py</h3><p>Le seul endroit qui importe <code>elevenlabs</code>. Changer de fournisseur = un fichier de plus.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code># speech/base.py
+class Transcript(BaseModel):
+    text: str
+    language: str | None = None
+
+
+class STT(Protocol):
+    def transcribe(self, audio: bytes, mime: str) -&gt; Transcript: ...
+
+
+class TTS(Protocol):
+    def speak(self, text: str) -&gt; Iterator[bytes]: ...
+
+
+# speech/elevenlabs.py
+STT_MODEL = "scribe_v1"
+TTS_MODEL = "eleven_flash_v2_5"  # multilingue, faible latence ; eleven_multilingual_v2 = plus naturel
+
+
+class ElevenLabsSpeech:
+    def __init__(self) -&gt; None:
+        self.client = ElevenLabs(api_key=os.environ["ELEVENLABS_API_KEY"], timeout=20)
+        self.voice = os.getenv("ELEVENLABS_VOICE_ID") or "JBFqnCBsd6RMkjVDRZzb"
+
+    def transcribe(self, audio: bytes, mime: str) -&gt; Transcript:
+        r = self.client.speech_to_text.convert(file=("speech", audio, mime), model_id=STT_MODEL)
+        return Transcript(text=r.text, language=r.language_code)
+
+    def speak(self, text: str) -&gt; Iterator[bytes]:
+        return self.client.text_to_speech.stream(
+            text=text, voice_id=self.voice, model_id=TTS_MODEL,
+            output_format="mp3_44100_128")</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>api.js : streamChat()</h3><p>Lit le flux SSE d'un POST et appelle <code>onEvent(type, data)</code> pour chaque événement.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code>export async function streamChat(messages, onEvent, signal) {
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages }),
+    signal,
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += value
+    let i
+    while ((i = buffer.indexOf('\n\n')) !== -1) {
+      const block = buffer.slice(0, i)
+      buffer = buffer.slice(i + 2)
+      const type = block.match(/^event: (.*)$/m)?.[1]
+      const data = block.match(/^data: (.*)$/m)?.[1]
+      if (type) onEvent(type, JSON.parse(data))
+    }
+  }
+}
+
+export async function transcribe(blob) {
+  const form = new FormData()
+  form.append('audio', blob, 'voice.webm')
+  const res = await fetch('/api/stt', { method: 'POST', body: form, signal: AbortSignal.timeout(20_000) })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.json() // { text, language }
+}</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>speech.js : createSpeaker()</h3><p>La voix suit le texte d'une phrase. Chaque mp3 se télécharge pendant que la phrase précédente est lue.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code>const SENTENCE_END = /[.!?…]\s+/
+
+export function createSpeaker() {
+  let buffer = ''
+  let queue = Promise.resolve()
+
+  function say(text) {
+    const audio = fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    }).then((r) =&gt; (r.ok ? r.blob() : null)).catch(() =&gt; null)
+
+    queue = queue.then(async () =&gt; {
+      const blob = await audio
+      if (!blob) return // TTS en panne : le texte reste affiché
+      const el = new Audio(URL.createObjectURL(blob))
+      try {
+        await el.play()
+        await new Promise((done) =&gt; { el.onended = done; el.onerror = done })
+      } catch { /* lecture refusée par le navigateur */ }
+      URL.revokeObjectURL(el.src)
+    })
+  }
+
+  return {
+    push(token) {
+      buffer += token
+      let m
+      while ((m = buffer.match(SENTENCE_END))) {
+        const end = m.index + m[0].length
+        const sentence = buffer.slice(0, end).trim()
+        buffer = buffer.slice(end)
+        if (sentence) say(sentence)
+      }
+    },
+    flush() {
+      if (buffer.trim()) say(buffer.trim())
+      buffer = ''
+    },
+  }
+}</code></pre></div>
+
+<div class="code"><div class="ch"><div><h3>hooks/useChat.js et useRecorder.js</h3><p>Un événement SSE = une mise à jour d'état. Micro en bascule : plus sûr que « maintenir » sur scène.</p></div><button class="copy" type="button">Copier</button></div>
+<pre><code>// useChat.js
+export function apply(turn, type, data) {
+  switch (type) {
+    case 'step':  return { ...turn, steps: upsert(turn.steps, data) }
+    case 'card':  return { ...turn, card: { ...turn.card, ...data } }
+    case 'token': return { ...turn, answer: turn.answer + data.text }
+    case 'done':  return { ...turn, sources: data.sources, mode: data.mode, streaming: false }
+    default:      return turn
+  }
+}
+
+const upsert = (steps, s) =&gt;
+  steps.some((x) =&gt; x.id === s.id)
+    ? steps.map((x) =&gt; (x.id === s.id ? { ...x, ...s } : x))
+    : [...steps, s]
+
+// dans send() :
+//   const speaker = createSpeaker()
+//   await streamChat(history, (type, data) =&gt; {
+//     setTurn((t) =&gt; apply(t, type, data))
+//     if (voiceOn) { if (type === 'token') speaker.push(data.text); if (type === 'done') speaker.flush() }
+//   })
+
+// useRecorder.js
+export function useRecorder(onAudio) {
+  const [recording, setRecording] = useState(false)
+  const rec = useRef(null)
+
+  async function toggle() {
+    if (rec.current) {
+      rec.current.stop()
+      rec.current = null
+      setRecording(false)
+      return
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const chunks = []
+    const r = new MediaRecorder(stream)
+    r.ondataavailable = (e) =&gt; chunks.push(e.data)
+    r.onstop = () =&gt; {
+      stream.getTracks().forEach((t) =&gt; t.stop())
+      onAudio(new Blob(chunks, { type: r.mimeType }))
+    }
+    r.start()
+    rec.current = r
+    setRecording(true)
+  }
+
+  return { recording, toggle }
+}</code></pre></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="plan">
+<div class="in sec">
+<header><h2>Plan sur 15 h</h2><p>Dans l'ordre de ce qui apparaît dans la démo. Les blocs 2 à 5 avancent en parallèle une fois les contrats ci-dessus posés.</p></header>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Bloc</th><th>Rôle</th><th>Durée</th><th>Fini quand</th></tr></thead>
+<tbody>
+<tr><td>Tester tool calling et streaming d'Apertus</td><td>Agent</td><td class="v">1 h</td><td>Un script appelle un outil factice, en <code>stream=True</code>. Oui : <code>loop.py</code>. Non : <code>pipeline.py</code>.</td></tr>
+<tr><td>Données des 3 parcelles</td><td>Données</td><td class="v">3 h</td><td>geo et RDPPF en cache, <code>lausanne_zones.json</code> avec articles, calculateurs testés.</td></tr>
+<tr><td>/chat en SSE et boucle d'agent</td><td>Agent</td><td class="v">3 h</td><td>Une question sur une parcelle de démo produit step, card, token, done en <code>curl -N</code>.</td></tr>
+<tr><td>Front : trace, fiche, texte streamé</td><td>Front</td><td class="v">3 h</td><td>L'écran de la maquette, avec carte et état d'erreur.</td></tr>
+<tr><td>Voix : /stt, /tts, micro, lecture par phrase</td><td>Voix et RAG</td><td class="v">2 h</td><td>Question posée à voix haute en allemand, réponse lue en allemand.</td></tr>
+<tr><td>RAG BM25 sur PGA, LATC, procédures</td><td>Voix et RAG</td><td class="v">2 h</td><td><code>search_procedures</code> renvoie la bonne étape avec son URL vd.ch.</td></tr>
+<tr><td>Répétition réseau coupé et enregistrement</td><td>Tous</td><td class="v">1 h</td><td>Démo complète Wi-Fi coupé (flux rejoués), vidéo de secours.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band" id="risques">
+<div class="in sec">
+<header><h2>Risques et parades</h2><p>Chaque parade garde le même protocole d'événements : le front ne change jamais.</p></header>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Risque</th><th>Parade</th></tr></thead>
+<tbody>
+<tr><td>Apertus gère mal les tool calls</td><td><code>AGENT_MODE=pipeline</code> : adresse → EGRID → RDPPF → règles → calculs en code fixe, Apertus extrait l'adresse et les montants puis rédige la réponse.</td></tr>
+<tr><td>Le fournisseur ne streame pas les tool calls</td><td><code>stream=False</code> pendant les étapes d'outils, <code>stream=True</code> seulement pour la réponse finale. Un appel de plus, la trace masque l'attente.</td></tr>
+<tr><td>Latence de plusieurs allers-retours sur un 70B</td><td>La trace s'affiche dès le premier outil ; outils en cache local ; <code>MAX_STEPS = 6</code>.</td></tr>
+<tr><td>Wi-Fi du salon</td><td><code>fetch.py</code> lit le cache des parcelles de démo. Si Apertus est injoignable, <code>data/replays/</code> rejoue le flux SSE enregistré de la même question.</td></tr>
+<tr><td>Apertus écrit un chiffre inventé</td><td>Garde-fou déterministe avant <code>done</code> : chaque nombre de la réponse doit figurer dans la fiche, sinon un avertissement s'affiche.</td></tr>
+<tr><td>Le navigateur bloque l'audio</td><td>La lecture démarre après un clic (micro ou Envoyer) ; le texte est toujours là.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<script>
+{
+const STEPS=[
+ {id:'c1',tool:'lookup_parcel',sum:'Adresse → EGRID CH 7356 4428 1190 · geo.admin.ch'},
+ {id:'c2',tool:'get_restrictions',sum:'Zone mixte de moyenne densité, 2 restrictions · extrait RDPPF'},
+ {id:'c3',tool:'get_zone_rules',sum:'IUS 0,5 et hauteur max · lausanne_zones.json, article cité'},
+ {id:'c4',tool:'estimate_project',sum:'406 m², CHF 0,9–1,1 M · buildable.py, cost.py'},
+ {id:'c5',tool:'check_mortgage',sum:'Charges 27–34 %, limite 33 % · mortgage.py'}
+];
+const CARDS={
+ c1:{parcel:{address:'Chemin du Levant 14',egrid:'CH 7356 4428 1190',area_m2:812}},
+ c2:{zone:{name:'Zone mixte de moyenne densité',restrictions:2}},
+ c3:null,
+ c4:{floor_area:{value:406,unit:'m2'},budget:{low:900000,high:1100000}},
+ c5:{financing:{burden_pct:[27,34],limit_pct:33,max_price:1050000}}
+};
+const ANSWER="Oui, a priori. Votre parcelle du chemin du Levant 14 est en zone mixte de moyenne densité. Le règlement permet environ 406 m² de surface de plancher. Avec un budget de construction de 0,9 à 1,1 million, vos charges théoriques iraient de 27 à 34 % de votre revenu brut, pour une limite de 33 % : le projet reste finançable jusqu'à environ 1,05 million. Prochaine étape : une demande préalable au service des permis de construire de la Commune de Lausanne. Information indicative, sans valeur juridique.";
+const $=s=>document.querySelector(s);
+const stepsEl=$('#steps'),logEl=$('#log'),ans=$('#answer'),speak=$('#speak'),srcs=$('#srcs');
+stepsEl.innerHTML=STEPS.map(s=>`<li id="st-${s.id}" class="done"><span class="ic"></span><code>${s.tool}</code><span class="sum">${s.sum}</span></li>`).join('');
+const line=(t,d)=>'event: '+t.padEnd(6)+' data: '+(typeof d==='string'?d:JSON.stringify(d));
+function fullLog(){
+ const out=[];
+ for(const s of STEPS){out.push(line('step',{id:s.id,tool:s.tool,status:'running'}),line('step',{id:s.id,status:'done',sources:['…']}));if(CARDS[s.id])out.push(line('card',CARDS[s.id]))}
+ out.push(line('token',{text:'Oui, '}),line('token',{text:'a priori. '}),'… 120 événements token',line('done','{"mode":"agent","sources":[…4]}'));
+ return out.join('\n');
+}
+function final(){
+ for(const li of stepsEl.children)li.className='done';
+ document.querySelectorAll('[data-k]').forEach(e=>e.classList.remove('wait'));
+ ans.textContent=ANSWER;speak.classList.remove('on');srcs.classList.remove('hid');logEl.textContent=fullLog();
+}
+let gen=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function replay(){
+ const g=++gen;
+ for(const li of stepsEl.children)li.className='hid';
+ document.querySelectorAll('[data-k]').forEach(e=>e.classList.add('wait'));
+ ans.textContent='';speak.classList.remove('on');srcs.classList.add('hid');logEl.textContent='';
+ const log=t=>{logEl.textContent+=(logEl.textContent?'\n':'')+t;logEl.scrollTop=logEl.scrollHeight};
+ await sleep(400);
+ for(const s of STEPS){
+  if(g!==gen)return;
+  $('#st-'+s.id).className='running';log(line('step',{id:s.id,tool:s.tool,status:'running'}));
+  await sleep(650);if(g!==gen)return;
+  $('#st-'+s.id).className='done';log(line('step',{id:s.id,status:'done',sources:['…']}));
+  if(CARDS[s.id]){log(line('card',CARDS[s.id]));document.querySelectorAll(`[data-k="${s.id}"]`).forEach(e=>e.classList.remove('wait'))}
+  await sleep(250);
+ }
+ const parts=ANSWER.split(/(\s+)/);let n=0;
+ for(const p of parts){
+  if(g!==gen)return;
+  ans.textContent+=p;
+  if(p.trim()){n++;if(n<=2)log(line('token',{text:p+' '}));if(n===3)log('… événements token');}
+  if(/[.:]$/.test(p)&&!speak.classList.contains('on'))speak.classList.add('on');
+  await sleep(p.trim()?55:0);
+ }
+ log(line('done','{"mode":"agent","sources":[…4]}'));srcs.classList.remove('hid');
+ await sleep(1800);if(g===gen)speak.classList.remove('on');
+}
+final();
+$('#replay').addEventListener('click',replay);
+$('#mic').addEventListener('click',replay);
+$('#composer').addEventListener('submit',e=>{e.preventDefault();replay()});
+document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{
+ const code=b.closest('.code').querySelector('code').textContent;
+ try{await navigator.clipboard.writeText(code);b.textContent='Copié'}catch{b.textContent='Sélectionnez le code'}
+ setTimeout(()=>{b.textContent='Copier'},1600);
+}));
+}
+</script>
+</body>
+</html>
