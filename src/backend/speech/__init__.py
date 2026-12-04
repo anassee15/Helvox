@@ -7,6 +7,7 @@ on public infrastructure, and the text chat works without any of this.
 """
 
 import asyncio
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -57,6 +58,17 @@ def tts() -> TTS:
     from backend.speech import elevenlabs
 
     return elevenlabs.provider()
+
+
+async def warm_up() -> None:
+    """Loads the voice at ElevenLabs before the first real request, which would otherwise
+    take about 10 s. Not traced; a failure only means the first sentence is slow."""
+    if not is_configured():
+        return
+    try:
+        await asyncio.to_thread(tts().speak, "Bonjour.")
+    except SpeechUnavailable as e:
+        logging.getLogger("uvicorn.error").warning("speech warm-up failed: %s", e)
 
 
 # Spoken text: no URLs or markup, which a voice would read letter by letter.

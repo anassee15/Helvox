@@ -8,8 +8,12 @@ from elevenlabs.core.api_error import ApiError
 
 from backend.speech import SpeechUnavailable, Transcript
 
-DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"  # "George", premade multilingual voice
-TTS_MODEL = "eleven_multilingual_v2"  # FR/DE/IT from the same voice
+# "Emilie - Pro", a native French voice from the ElevenLabs voice library, verified in
+# French, German, Italian and English. A library voice is slow on its first request
+# (about 10 s): see warm_up().
+DEFAULT_VOICE_ID = "i6ke7jvmGEVUyV4zjSaT"
+# Low latency (about 0.7 s for a sentence) and more natural than the v2 models.
+TTS_MODEL = "eleven_v4_turbo"
 STT_MODEL = "scribe_v1"
 TIMEOUT_S = 30
 

@@ -33,7 +33,9 @@ FALLBACK_REPLY = (
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    warm_up = asyncio.create_task(speech.warm_up())  # in the background: the app starts at once
     yield
+    warm_up.cancel()
     tracing.shutdown()
 
 
