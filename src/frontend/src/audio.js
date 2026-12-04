@@ -101,6 +101,22 @@ function silentWav() {
   return URL.createObjectURL(new Blob([view], { type: 'audio/wav' }))
 }
 
+// A long text in pieces of a few sentences, the first one alone: it plays sooner, and
+// each next piece is synthesized while the previous one plays.
+const GROUP_CHARS = 300
+
+export function sentenceGroups(text) {
+  const groups = []
+  for (const match of text.match(/[^.!?\n]+(?:[.!?]+|\n|$)/g) ?? []) {
+    const sentence = match.trim()
+    const last = groups.length - 1
+    if (!sentence) continue
+    if (last >= 1 && groups[last].length + sentence.length < GROUP_CHARS) groups[last] += ` ${sentence}`
+    else groups.push(sentence)
+  }
+  return groups
+}
+
 /**
  * Plays answers aloud, one at a time, through one plain <audio> element: the
  * browser's own media output, which follows output-device changes (a Bluetooth
@@ -112,6 +128,8 @@ export class Speaker {
     this.audio = null
     this.stopCurrent = null
     this.turn = 0
+    this.playing = false
+    this.cache = new Map() // fixed phrase -> Promise of its MP3
   }
 
   /**
@@ -130,40 +148,97 @@ export class Speaker {
     return this.ctx
   }
 
-  get speaking() {
-    return this.stopCurrent !== null
+  // Drives the voice-mode orb while audio plays: a gentle movement, not a measure.
+  level() {
+    return this.playing ? 0.05 + 0.035 * Math.sin(performance.now() / 110) : 0
   }
 
-  // Drives the voice-mode orb while speaking: a gentle movement, not a measure.
-  level() {
-    return this.speaking ? 0.05 + 0.035 * Math.sin(performance.now() / 110) : 0
+  /** Speaks a whole text. Resolves like `begin().end()`. */
+  say(text, lang) {
+    const speech = this.begin(lang)
+    sentenceGroups(text).forEach((part) => speech.add(part))
+    return speech.end()
   }
 
   /**
-   * Resolves once the text has been spoken, or as soon as `stop()` is called, with the
-   * voice used: 'elevenlabs', 'browser' (fallback), 'none' (no audio) or 'stopped'.
+   * Starts a spoken turn whose text arrives piece by piece (an answer being written).
+   * `add(text, { cache })` queues a piece: it is synthesized while the previous one
+   * plays, so speech starts with the first sentence. `cache` keeps the audio of a
+   * fixed phrase for next time. `pending` counts the pieces not yet played.
+   * `end()` resolves once everything is said, or as soon as `stop()` is called, with
+   * the voice used: 'elevenlabs', 'browser' (fallback), 'none' (no audio) or 'stopped'.
    */
-  async say(text, lang) {
+  begin(lang) {
     this.stop()
     this.unlock()
     const turn = ++this.turn
     const controller = new AbortController()
     const { signal } = controller
     this.stopCurrent = () => controller.abort()
-    try {
-      try {
-        const blob = await synthesize(text, signal)
-        if (!signal.aborted) await this.#play(blob, signal)
-        return signal.aborted ? 'stopped' : 'elevenlabs'
-      } catch (e) {
-        if (signal.aborted) return 'stopped'
-        console.warn('[Helvox] TTS playback failed, using the browser voice:', e)
-        const spoken = await this.#sayLocally(text, lang, signal)
-        return signal.aborted ? 'stopped' : spoken ? 'browser' : 'none'
-      }
-    } finally {
-      if (this.turn === turn) this.stopCurrent = null
+
+    const queue = []
+    let current = 0 // the piece playing or about to play
+    let ended = false
+    let wake = () => {}
+    const fetchAt = (i) => {
+      const piece = queue[i]
+      if (piece && !piece.audio) piece.audio = this.#audio(piece, signal)
     }
+
+    const run = async () => {
+      const used = new Set()
+      for (; ; current++) {
+        while (current >= queue.length && !ended && !signal.aborted) await new Promise((r) => (wake = r))
+        if (signal.aborted) return 'stopped'
+        if (current >= queue.length) break
+        fetchAt(current)
+        const blob = await queue[current].audio
+        fetchAt(current + 1) // only one ahead: ElevenLabs limits concurrent requests
+        if (signal.aborted) return 'stopped'
+        try {
+          if (!blob) throw new Error('no audio')
+          await this.#play(blob, signal)
+          used.add('elevenlabs')
+        } catch (e) {
+          if (signal.aborted) return 'stopped'
+          if (blob) console.warn('[Helvox] playback failed, using the browser voice:', e)
+          if (await this.#sayLocally(queue[current].text, lang, signal)) used.add('browser')
+        }
+      }
+      return used.has('browser') ? 'browser' : used.has('elevenlabs') ? 'elevenlabs' : 'none'
+    }
+    const done = run().finally(() => {
+      if (this.turn === turn) this.stopCurrent = null
+    })
+
+    return {
+      add: (text, { cache = false } = {}) => {
+        if (ended || signal.aborted || !text.trim()) return
+        queue.push({ text: text.trim(), cache })
+        if (queue.length - 1 <= current + 1) fetchAt(queue.length - 1)
+        wake()
+      },
+      get pending() {
+        return queue.length - current
+      },
+      end: () => {
+        ended = true
+        wake()
+        return done
+      },
+    }
+  }
+
+  // The piece's MP3, or null if the speech API failed (the browser voice says it then).
+  #audio({ text, cache }, signal) {
+    if (cache && this.cache.has(text)) return this.cache.get(text)
+    const audio = synthesize(text, signal).catch((e) => {
+      if (!signal.aborted) console.warn('[Helvox] TTS failed:', e)
+      this.cache.delete(text)
+      return null
+    })
+    if (cache) this.cache.set(text, audio)
+    return audio
   }
 
   stop() {
@@ -179,6 +254,7 @@ export class Speaker {
     audio.src = url
     audio.muted = false
     audio.volume = 1
+    this.playing = true
     try {
       await new Promise((resolve, reject) => {
         const done = () => {
@@ -195,6 +271,7 @@ export class Speaker {
         )
       })
     } finally {
+      this.playing = false
       URL.revokeObjectURL(url)
     }
   }
@@ -205,9 +282,11 @@ export class Speaker {
     // Chrome cuts long utterances: speak sentence by sentence.
     const sentences = text.replace(/https?:\/\/\S+/g, '').match(/[^.!?]+[.!?]*/g) ?? []
     if (!synth || !sentences.length) return Promise.resolve(false)
+    this.playing = true
     return new Promise((resolve) => {
       const finish = (event) => {
         synth.cancel()
+        this.playing = false
         resolve(event?.type !== 'error')
       }
       signal.addEventListener('abort', finish, { once: true })

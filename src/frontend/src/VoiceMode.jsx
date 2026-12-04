@@ -4,7 +4,7 @@ import { transcribe } from './api.js'
 import { Mic, speechLang } from './audio.js'
 import { Logo, Mark } from './brand.jsx'
 import { Icon } from './icons.jsx'
-import { speechText } from './speechText.js'
+import { SpokenAnswer, acknowledgement, stepPhrase } from './voiceSpeech.js'
 
 // Voice activity detection, tuned for a noisy room: the threshold follows the noise floor.
 const MIN_THRESHOLD = 0.012
@@ -12,37 +12,9 @@ const NOISE_FACTOR = 2.8
 const SPEECH_MIN_MS = 250 // louder than the threshold this long = the user is speaking
 const END_SILENCE_MS = 1300 // then this much silence ends the question
 const MAX_TURN_MS = 30_000
-
-// A written answer can take minutes to read aloud (lists of articles, distances).
-// Voice mode speaks its opening sentences and the closing disclaimer, the screen shows the rest.
-const SPOKEN_MAX_CHARS = 450
-const SEE_SCREEN = {
-  fra: 'Le détail et les sources sont affichés à l’écran.',
-  deu: 'Die Details und Quellen sehen Sie auf dem Bildschirm.',
-  ita: 'I dettagli e le fonti sono sullo schermo.',
-  eng: 'The details and sources are on the screen.',
-}
-
-export function spokenVersion(text, language) {
-  if (text.length <= SPOKEN_MAX_CHARS * 1.5) return text
-  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
-  const closing = paragraphs.length > 1 && paragraphs.at(-1).length <= 320 ? paragraphs.pop() : ''
-  const prose = paragraphs
-    .join('\n')
-    .split('\n')
-    .filter((line) => !/^\s*([-•*]|\d+[.)])\s/.test(line)) // list items stay on screen
-    .join(' ')
-  // A sentence ends with . ! ? : before a capital letter ("Art. 96" is not an end).
-  const sentences = prose.match(/.+?[.!?:](?=\s+[A-ZÀ-ÖØ-Þ«]|\s*$)/gs) ?? [prose]
-  let opening = ''
-  for (const sentence of sentences) {
-    if (opening && opening.length + sentence.length > SPOKEN_MAX_CHARS) break
-    opening += sentence
-  }
-  return [opening.trim().replace(/\s*:$/, '.'), SEE_SCREEN[language] ?? SEE_SCREEN.fra, closing]
-    .filter(Boolean)
-    .join(' ')
-}
+// A reopened mic, a Bluetooth one especially, can send silence (zeros) for a moment:
+// "listening" is shown once real sound arrives, or after this.
+const MIC_READY_MAX_MS = 1500
 
 const PHASES = {
   starting: 'Activation du micro…',
@@ -55,6 +27,7 @@ const PHASES = {
 }
 
 const HINTS = {
+  starting: 'Attendez « Je vous écoute » pour parler.',
   listening: 'Parlez, puis marquez une pause pour envoyer.',
   transcribing: 'Votre question va s’afficher ci-dessus.',
   thinking: 'Les étapes s’affichent au-dessus. Comptez 20 à 40 secondes.',
@@ -63,7 +36,7 @@ const HINTS = {
   error: 'Touchez le cercle pour réessayer.',
 }
 
-const WRITING_HINT = 'La réponse s’affiche ci-dessus et sera lue dès qu’elle est complète.'
+const WRITING_HINT = 'La réponse s’affiche ci-dessus et est lue au fur et à mesure.'
 
 // What a tap on the round button does in each phase (none: the button does nothing).
 const TAP_ACTIONS = {
@@ -124,7 +97,9 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
       s.recording?.cancel()
       s.recording = null
       Object.assign(s, { speechStart: 0, lastVoice: 0, heard: false, floor: 0.008 })
-      go(s.micOpenedOnce ? 'listening' : 'starting')
+      // The mic is closed while Helvox speaks: say "listening" only once it records again,
+      // or the first words of the question are lost.
+      go(s.mic ? 'listening' : 'starting')
       if (!s.mic) {
         let mic
         try {
@@ -136,12 +111,10 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
         }
         if (s.closed || token !== s.listenToken || s.mic) return mic.close()
         s.mic = mic
-        s.micOpenedOnce = true
       }
       if (token !== s.listenToken) return
       s.recording = s.mic.record()
-      s.turnStart = performance.now()
-      go('listening')
+      s.turnStart = performance.now() // the animation loop moves on to "listening"
     }
 
     s.finishTurn = async () => {
@@ -161,16 +134,28 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
         if (!text?.trim()) return s.listen()
         s.language = language ?? s.language
         go('thinking')
-        const answer = await askRef.current(text.trim(), s.language)
+        setNotice('')
+        // Helvox speaks while the agent works: an acknowledgement, its steps, then the
+        // answer as it is written (the effect on `turn` below feeds s.speech).
+        Object.assign(s, {
+          question: text.trim(),
+          speech: speaker.begin(speechLang(s.language)),
+          spoken: new SpokenAnswer(s.language),
+          stepsSeen: 0,
+          lastStep: null,
+        })
+        s.speech.add(acknowledgement(s.language), { cache: true })
+        const answer = await askRef.current(s.question, s.language)
         if (s.closed || s.phase !== 'thinking') return // muted meanwhile: show the answer, don't speak
         go('speaking')
-        setNotice('')
-        const voice = await speaker.say(speechText(spokenVersion(answer.content, s.language)), speechLang(s.language))
+        s.spoken.end(answer.content).forEach((part) => s.speech.add(part))
+        const voice = await s.speech.end()
         if (voice === 'browser') setNotice('Voix ElevenLabs indisponible : réponse lue par la voix du navigateur.')
         if (voice === 'none') setNotice('Lecture audio impossible dans ce navigateur : la réponse est affichée ci-dessus.')
         if (!s.closed && s.phase === 'speaking') s.listen()
       } catch (e) {
         if (s.closed) return
+        speaker.stop()
         setError(
           s.phase === 'transcribing'
             ? 'La transcription a échoué. Réessayez, ou écrivez votre question.'
@@ -188,7 +173,9 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
       frame = requestAnimationFrame(tick)
       const now = performance.now()
       let level = 0
-      if (s.phase === 'listening' && s.recording) {
+      if (s.phase === 'starting' && s.recording) {
+        if (s.mic.level() > 0 || now - s.turnStart > MIC_READY_MAX_MS) go('listening')
+      } else if (s.phase === 'listening' && s.recording) {
         level = s.mic.level()
         const threshold = Math.max(MIN_THRESHOLD, s.floor * NOISE_FACTOR)
         if (level > threshold) {
@@ -201,7 +188,7 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
         }
         const silence = s.heard && now - s.lastVoice > END_SILENCE_MS
         if (silence || (s.heard && now - s.turnStart > MAX_TURN_MS)) s.finishTurn()
-      } else if (s.phase === 'speaking') {
+      } else if (s.phase === 'speaking' || s.phase === 'thinking') {
         level = speaker.level()
       }
       smooth = smooth * 0.75 + level * 0.25
@@ -218,6 +205,22 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
       speaker.stop()
     }
   }, [speaker])
+
+  // While the agent works: announce its steps until the answer starts, then say the
+  // answer's sentences as they are written.
+  useEffect(() => {
+    const s = session.current
+    const answer = turn?.answer
+    if (!s?.speech || s.phase !== 'thinking' || !answer || turn.question.content !== s.question) return
+    const calls = answer.toolCalls ?? []
+    if (calls.length > s.stepsSeen) {
+      s.stepsSeen = calls.length
+      const step = !answer.content && s.speech.pending === 0 && stepPhrase(calls.at(-1), s.language)
+      if (step && step !== s.lastStep) s.speech.add(step, { cache: true })
+      s.lastStep = step || s.lastStep
+    }
+    if (answer.streaming) s.spoken.next(answer.content).forEach((part) => s.speech.add(part))
+  }, [turn])
 
   // The page underneath must not scroll behind the voice screen.
   useEffect(() => {
