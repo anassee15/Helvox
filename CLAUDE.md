@@ -87,7 +87,9 @@ This layout is the target; the repo is empty right now. Adjust it, but keep the 
 
 ## Commands
 
-_To fill in once the project is set up (e.g. `uv sync`, `uv run uvicorn helvox.api:app --reload`, `uv run pytest`)._
+- `make install`: Python (`uv sync`) and npm dependencies.
+- `make dev`: backend on :8000 and frontend on :5173. `make backend` / `make frontend` start one of them.
+- The backend lives in `src/backend/` (imported as `backend`), the frontend in `src/frontend/`.
 
 ## Demo checklist (before 14:00 Saturday)
 
