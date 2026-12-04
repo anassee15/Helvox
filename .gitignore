@@ -1,6 +1,7 @@
 .env
 data/*
 TODO.txt
+.DS_STORE
 
 ### Python ###
 # Byte-compiled / optimized / DLL files
