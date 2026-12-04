@@ -1,7 +1,7 @@
 """FastAPI app. Run with: uv run uvicorn --app-dir src backend.api:app --reload"""
 
-import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -60,6 +60,14 @@ async def chat(request: ChatRequest) -> ChatResponse:
 
 # A spoken question of a minute is well under this.
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+# Same id as ChatRequest.conversation_id: puts the speech calls in the chat's Langfuse session.
+CONVERSATION_HEADER = "x-conversation-id"
+_CONVERSATION_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+
+def _conversation_id(request: Request) -> str | None:
+    value = request.headers.get(CONVERSATION_HEADER, "")
+    return value if _CONVERSATION_ID.match(value) else None
 
 
 # Raw audio body (the browser's MediaRecorder blob), so no multipart parsing is needed.
@@ -72,7 +80,7 @@ async def stt(request: Request) -> TranscriptResponse:
         raise HTTPException(413, "audio too long")
     mime_type = request.headers.get("content-type", "audio/webm").split(";")[0]
     try:
-        result = await asyncio.to_thread(speech.stt().transcribe, audio, mime_type)
+        result = await speech.transcribe(audio, mime_type, _conversation_id(request))
     except speech.SpeechUnavailable as e:
         logger.warning("STT unavailable: %s", e)
         raise HTTPException(503, "speech-to-text unavailable") from e
@@ -80,12 +88,12 @@ async def stt(request: Request) -> TranscriptResponse:
 
 
 @app.post("/tts", response_class=Response, responses={200: {"content": {"audio/mpeg": {}}}})
-async def tts(request: SpeakRequest) -> Response:
-    text = speech.speakable(request.text)
+async def tts(body: SpeakRequest, request: Request) -> Response:
+    text = speech.speakable(body.text)
     if not text:
         raise HTTPException(400, "nothing to say")
     try:
-        audio = await asyncio.to_thread(speech.tts().speak, text)
+        audio = await speech.speak(text, _conversation_id(request))
     except speech.SpeechUnavailable as e:
         logger.warning("TTS unavailable: %s", e)
         raise HTTPException(503, "text-to-speech unavailable") from e

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getHealth, sendChat, transcribe } from './api.js'
+import { getHealth, newConversation, sendChat, transcribe } from './api.js'
 import { Mic, Speaker, micSupported, speechLang } from './audio.js'
 import { Icon } from './icons.jsx'
 import VoiceMode from './VoiceMode.jsx'
@@ -134,7 +134,8 @@ export default function App() {
     }
     const message = messages[index]
     setSpeakingIndex(index)
-    await speaker.say(message.content, speechLang(message.language))
+    const voice = await speaker.say(message.content, speechLang(message.language))
+    if (voice === 'none') setError('Lecture audio impossible dans ce navigateur.')
     setSpeakingIndex((current) => (current === index ? null : current))
   }
 
@@ -146,6 +147,7 @@ export default function App() {
 
   function reset() {
     speaker.stop()
+    newConversation()
     setMessages([])
     setInput('')
     setError(null)
@@ -160,6 +162,7 @@ export default function App() {
       onSubmit={() => sendTyped(input)}
       onVoice={openVoice}
       onError={setError}
+      speaker={speaker}
       busy={loading}
       voiceAvailable={voiceAvailable}
       autoFocus
@@ -359,7 +362,7 @@ function Answer({ message, speaking, onReadAloud }) {
 }
 
 /** Text box with dictation (mic) and, when empty, the button that opens voice mode. */
-function Composer({ value, onChange, onSubmit, onVoice, onError, busy, voiceAvailable, autoFocus }) {
+function Composer({ value, onChange, onSubmit, onVoice, onError, speaker, busy, voiceAvailable, autoFocus }) {
   const [dictation, setDictation] = useState(null) // null | 'recording' | 'transcribing'
   const textRef = useRef(null)
   const meterRef = useRef(null)
@@ -376,9 +379,10 @@ function Composer({ value, onChange, onSubmit, onVoice, onError, busy, voiceAvai
   useEffect(() => () => recordingRef.current?.cancel(), [])
 
   async function startDictation() {
+    const ctx = speaker.unlock() // still inside the click
     let mic
     try {
-      mic = await Mic.open()
+      mic = await Mic.open(ctx)
     } catch {
       onError('Le micro n’est pas accessible. Autorisez-le dans le navigateur.')
       return

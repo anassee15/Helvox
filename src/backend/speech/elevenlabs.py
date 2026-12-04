@@ -4,6 +4,7 @@ import os
 from functools import lru_cache
 
 from elevenlabs.client import ElevenLabs
+from elevenlabs.core.api_error import ApiError
 
 from backend.speech import SpeechUnavailable, Transcript
 
@@ -14,6 +15,10 @@ TIMEOUT_S = 30
 
 
 class ElevenLabsSpeech:
+    provider = "ElevenLabs"
+    stt_model = STT_MODEL
+    tts_model = TTS_MODEL
+
     def __init__(self, api_key: str, voice_id: str):
         self._client = ElevenLabs(api_key=api_key, timeout=TIMEOUT_S)
         self._voice_id = voice_id
@@ -26,7 +31,7 @@ class ElevenLabsSpeech:
                 tag_audio_events=False,  # no "(rires)" in the question sent to the agent
             )
         except Exception as e:  # API errors, network, timeout
-            raise SpeechUnavailable(f"ElevenLabs STT failed: {e!r}") from e
+            raise SpeechUnavailable(f"ElevenLabs STT failed: {_describe(e)}") from e
         return Transcript(text=(result.text or "").strip(), language=result.language_code)
 
     def speak(self, text: str) -> bytes:
@@ -39,7 +44,14 @@ class ElevenLabsSpeech:
             )
             return b"".join(chunks)  # the SDK yields byte chunks
         except Exception as e:
-            raise SpeechUnavailable(f"ElevenLabs TTS failed: {e!r}") from e
+            raise SpeechUnavailable(f"ElevenLabs TTS failed: {_describe(e)}") from e
+
+
+def _describe(error: Exception) -> str:
+    # ApiError's repr is empty: the status and body say what went wrong (bad model, quota…).
+    if isinstance(error, ApiError):
+        return f"HTTP {error.status_code}: {str(error.body)[:300]}"
+    return repr(error)
 
 
 @lru_cache(maxsize=1)

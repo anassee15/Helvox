@@ -10,11 +10,42 @@ const SPEECH_MIN_MS = 250 // louder than the threshold this long = the user is s
 const END_SILENCE_MS = 1300 // then this much silence ends the question
 const MAX_TURN_MS = 30_000
 
+// A written answer can take minutes to read aloud (lists of articles, distances).
+// Voice mode speaks its opening sentences and the closing disclaimer, the screen shows the rest.
+const SPOKEN_MAX_CHARS = 450
+const SEE_SCREEN = {
+  fra: 'Le détail et les sources sont affichés à l’écran.',
+  deu: 'Die Details und Quellen sehen Sie auf dem Bildschirm.',
+  ita: 'I dettagli e le fonti sono sullo schermo.',
+  eng: 'The details and sources are on the screen.',
+}
+
+export function spokenVersion(text, language) {
+  if (text.length <= SPOKEN_MAX_CHARS * 1.5) return text
+  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
+  const closing = paragraphs.length > 1 && paragraphs.at(-1).length <= 320 ? paragraphs.pop() : ''
+  const prose = paragraphs
+    .join('\n')
+    .split('\n')
+    .filter((line) => !/^\s*([-•*]|\d+[.)])\s/.test(line)) // list items stay on screen
+    .join(' ')
+  // A sentence ends with . ! ? : before a capital letter ("Art. 96" is not an end).
+  const sentences = prose.match(/.+?[.!?:](?=\s+[A-ZÀ-ÖØ-Þ«]|\s*$)/gs) ?? [prose]
+  let opening = ''
+  for (const sentence of sentences) {
+    if (opening && opening.length + sentence.length > SPOKEN_MAX_CHARS) break
+    opening += sentence
+  }
+  return [opening.trim().replace(/\s*:$/, '.'), SEE_SCREEN[language] ?? SEE_SCREEN.fra, closing]
+    .filter(Boolean)
+    .join(' ')
+}
+
 const PHASES = {
   starting: 'Activation du micro…',
   listening: 'Je vous écoute',
   transcribing: 'Transcription…',
-  thinking: 'Helvox consulte les sources officielles…',
+  thinking: 'Helvox consulte les sources officielles',
   speaking: 'Helvox répond',
   paused: 'Micro coupé',
   error: 'Un problème est survenu',
@@ -22,6 +53,7 @@ const PHASES = {
 
 const HINTS = {
   listening: 'Parlez, puis marquez une pause. Touchez le cercle pour envoyer tout de suite.',
+  thinking: 'Cadastre, restrictions et règlement communal : comptez 20 à 40 secondes.',
   speaking: 'Touchez le cercle pour interrompre.',
   paused: 'Touchez le cercle pour reprendre.',
 }
@@ -35,6 +67,8 @@ export default function VoiceMode({ ask, speaker, onClose }) {
   const [heard, setHeard] = useState('')
   const [reply, setReply] = useState('')
   const [error, setError] = useState('')
+  const [elapsed, setElapsed] = useState(0)
+  const [notice, setNotice] = useState('')
   const orbRef = useRef(null)
   const askRef = useRef(ask)
   askRef.current = ask
@@ -47,6 +81,7 @@ export default function VoiceMode({ ask, speaker, onClose }) {
       phase: 'starting',
       mic: null,
       recording: null,
+      listenToken: 0,
       language: 'fra',
     }
     session.current = s
@@ -57,11 +92,39 @@ export default function VoiceMode({ ask, speaker, onClose }) {
     }
     s.go = go
 
-    s.listen = () => {
-      if (s.closed || !s.mic) return
+    // The microphone is open only while listening. On macOS an open mic with echo
+    // cancellation turns on the system's voice processing, which ducks the page's own
+    // audio, and Bluetooth headsets switch to their call mode: Helvox would be inaudible.
+    s.releaseMic = () => {
       s.recording?.cancel()
+      s.recording = null
+      s.mic?.close()
+      s.mic = null
+    }
+
+    s.listen = async () => {
+      if (s.closed) return
+      const token = ++s.listenToken // a newer listen() or a mute cancels this one
+      s.recording?.cancel()
+      s.recording = null
+      Object.assign(s, { speechStart: 0, lastVoice: 0, heard: false, floor: 0.008 })
+      go(s.micOpenedOnce ? 'listening' : 'starting')
+      if (!s.mic) {
+        let mic
+        try {
+          mic = await Mic.open(speaker.unlock())
+        } catch {
+          if (token !== s.listenToken || s.closed) return
+          setError('Le micro n’est pas accessible. Autorisez-le dans le navigateur, ou écrivez votre question.')
+          return go('error')
+        }
+        if (s.closed || token !== s.listenToken || s.mic) return mic.close()
+        s.mic = mic
+        s.micOpenedOnce = true
+      }
+      if (token !== s.listenToken) return
       s.recording = s.mic.record()
-      Object.assign(s, { turnStart: performance.now(), speechStart: 0, lastVoice: 0, heard: false, floor: 0.008 })
+      s.turnStart = performance.now()
       go('listening')
     }
 
@@ -76,6 +139,7 @@ export default function VoiceMode({ ask, speaker, onClose }) {
       go('transcribing')
       try {
         const blob = await recording.stop()
+        s.releaseMic()
         const { text, language } = await transcribe(blob)
         if (s.closed || s.phase !== 'transcribing') return // muted meanwhile
         if (!text?.trim()) return s.listen()
@@ -88,7 +152,10 @@ export default function VoiceMode({ ask, speaker, onClose }) {
         setReply(answer.content)
         if (s.phase !== 'thinking') return // muted meanwhile: show the answer, don't speak
         go('speaking')
-        await speaker.say(answer.content, speechLang(s.language))
+        setNotice('')
+        const voice = await speaker.say(spokenVersion(answer.content, s.language), speechLang(s.language))
+        if (voice === 'browser') setNotice('Voix ElevenLabs indisponible : réponse lue par la voix du navigateur.')
+        if (voice === 'none') setNotice('Lecture audio impossible dans ce navigateur. La réponse est affichée ci-dessous.')
         if (!s.closed && s.phase === 'speaking') s.listen()
       } catch (e) {
         if (s.closed) return
@@ -109,7 +176,7 @@ export default function VoiceMode({ ask, speaker, onClose }) {
       frame = requestAnimationFrame(tick)
       const now = performance.now()
       let level = 0
-      if (s.phase === 'listening' && s.mic) {
+      if (s.phase === 'listening' && s.recording) {
         level = s.mic.level()
         const threshold = Math.max(MIN_THRESHOLD, s.floor * NOISE_FACTOR)
         if (level > threshold) {
@@ -130,25 +197,24 @@ export default function VoiceMode({ ask, speaker, onClose }) {
     }
     frame = requestAnimationFrame(tick)
 
-    Mic.open()
-      .then((mic) => {
-        if (s.closed) return mic.close()
-        s.mic = mic
-        s.listen()
-      })
-      .catch(() => {
-        setError('Le micro n’est pas accessible. Autorisez-le dans le navigateur, ou écrivez votre question.')
-        go('error')
-      })
+    s.listen()
 
     return () => {
       s.closed = true
       cancelAnimationFrame(frame)
-      s.recording?.cancel()
-      s.mic?.close()
+      s.releaseMic()
       speaker.stop()
     }
   }, [speaker])
+
+  // The agent takes 20-40 s: show that it is still working.
+  useEffect(() => {
+    if (phase !== 'thinking') return
+    setElapsed(0)
+    const started = Date.now()
+    const timer = setInterval(() => setElapsed(Math.round((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [phase])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -172,24 +238,19 @@ export default function VoiceMode({ ask, speaker, onClose }) {
       s.listen()
     } else if (s.phase === 'paused' || s.phase === 'error') {
       setError('')
-      if (s.mic) {
-        s.mic.muted = false
-        s.listen()
-      }
+      s.listen()
     }
   }
 
   function toggleMute() {
     const s = session.current
-    if (!s?.mic) return
+    if (!s) return
     if (s.phase === 'paused') {
-      s.mic.muted = false
       s.listen()
     } else {
+      s.listenToken++ // cancels a listen() still opening the mic
       speaker.stop()
-      s.recording?.cancel()
-      s.recording = null
-      s.mic.muted = true
+      s.releaseMic()
       s.go('paused')
     }
   }
@@ -222,8 +283,10 @@ export default function VoiceMode({ ask, speaker, onClose }) {
 
         <p className="voice-phase" aria-live="polite">
           {PHASES[phase]}
+          {phase === 'thinking' && <span className="elapsed"> · {elapsed} s</span>}
         </p>
         {error ? <p className="voice-error">{error}</p> : hint && <p className="voice-hint">{hint}</p>}
+        {notice && <p className="voice-error">{notice}</p>}
 
         <div className="voice-captions">
           {heard && <p className="caption-user">« {heard} »</p>}
@@ -236,7 +299,7 @@ export default function VoiceMode({ ask, speaker, onClose }) {
           type="button"
           className={`round-btn ${phase === 'paused' ? 'active' : ''}`}
           onClick={toggleMute}
-          disabled={!session.current?.mic && phase !== 'paused'}
+          disabled={phase === 'starting' || phase === 'error'}
           aria-label={phase === 'paused' ? 'Réactiver le micro' : 'Couper le micro'}
           title={phase === 'paused' ? 'Réactiver le micro' : 'Couper le micro'}
         >

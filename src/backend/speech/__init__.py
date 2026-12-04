@@ -6,10 +6,15 @@ Only audio and the reply text go to the speech provider: the reasoning stays
 on public infrastructure, and the text chat works without any of this.
 """
 
+import asyncio
 import os
 import re
 from dataclasses import dataclass
 from typing import Protocol
+
+from langfuse import propagate_attributes
+
+from backend import tracing
 
 
 class SpeechUnavailable(Exception):
@@ -23,10 +28,16 @@ class Transcript:
 
 
 class STT(Protocol):
+    provider: str  # shown in Langfuse
+    stt_model: str
+
     def transcribe(self, audio: bytes, mime_type: str) -> Transcript: ...
 
 
 class TTS(Protocol):
+    provider: str
+    tts_model: str
+
     def speak(self, text: str) -> bytes:
         """Returns MP3 audio."""
         ...
@@ -62,3 +73,49 @@ def speakable(text: str) -> str:
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" ([.,;:])", r"\1", text).strip()
     return text[:MAX_SPOKEN_CHARS]
+
+
+# Traced entry points used by the API. Each call is its own Langfuse trace, in the
+# same session as the chat turns of the conversation. The audio itself is never
+# sent to Langfuse: only its size, the transcript and the spoken text (both masked
+# with LANGFUSE_CAPTURE_CONTENT=false).
+
+
+async def transcribe(audio: bytes, mime_type: str, conversation_id: str | None = None) -> Transcript:
+    engine = stt()
+    with tracing.langfuse().start_as_current_observation(
+        name=f"{engine.provider} STT",
+        as_type="generation",
+        model=engine.stt_model,
+        input={"audio_bytes": len(audio), "mime_type": mime_type},
+        metadata={"provider": engine.provider},
+    ) as generation, propagate_attributes(
+        trace_name="Helvox speech-to-text", session_id=conversation_id, tags=["speech", "stt"]
+    ):
+        try:
+            result = await asyncio.to_thread(engine.transcribe, audio, mime_type)
+        except SpeechUnavailable as e:
+            generation.update(level="ERROR", status_message=str(e))
+            raise
+        generation.update(output=result.text, metadata={"language": result.language})
+    return result
+
+
+async def speak(text: str, conversation_id: str | None = None) -> bytes:
+    engine = tts()
+    with tracing.langfuse().start_as_current_observation(
+        name=f"{engine.provider} TTS",
+        as_type="generation",
+        model=engine.tts_model,
+        input=text,
+        metadata={"provider": engine.provider, "characters": len(text)},
+    ) as generation, propagate_attributes(
+        trace_name="Helvox text-to-speech", session_id=conversation_id, tags=["speech", "tts"]
+    ):
+        try:
+            audio = await asyncio.to_thread(engine.speak, text)
+        except SpeechUnavailable as e:
+            generation.update(level="ERROR", status_message=str(e))
+            raise
+        generation.update(output={"audio_bytes": len(audio), "format": "mp3"})
+    return audio

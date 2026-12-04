@@ -3,9 +3,18 @@ const CHAT_TIMEOUT_MS = 65_000
 // ElevenLabs calls time out after 30 s on the backend.
 const SPEECH_TIMEOUT_MS = 35_000
 
+// One random id per conversation, sent with chat and speech calls: Langfuse groups
+// them in one session. A new conversation gets a new id.
+let conversationId = crypto.randomUUID()
+
+export function newConversation() {
+  conversationId = crypto.randomUUID()
+}
+
 async function request(path, options = {}, timeoutMs = 5_000) {
   const response = await fetch(`/api${path}`, {
     ...options,
+    headers: { ...options.headers, 'X-Conversation-Id': conversationId },
     signal: AbortSignal.any(
       [AbortSignal.timeout(timeoutMs), options.signal].filter(Boolean),
     ),
@@ -24,7 +33,7 @@ export async function sendChat(messages) {
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages }),
+      body: JSON.stringify({ messages, conversation_id: conversationId }),
     },
     CHAT_TIMEOUT_MS,
   )

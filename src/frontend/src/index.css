@@ -728,6 +728,12 @@ footer {
   letter-spacing: -0.02em;
 }
 
+.voice-phase .elapsed {
+  color: var(--mute);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
 .voice-hint,
 .voice-error {
   margin: 0;
