@@ -68,25 +68,6 @@ Feasibility study  →  Building permit  →  Financial study  →  Construction
 - **Modular speech layer:** STT and TTS can be swapped (ElevenLabs for the demo, open-source/sovereign options later).
 - **Informative, not binding:** the agent always refers users to the competent authority (the commune) for official decisions.
 
-## Data sources
-
-| Domain | Source | Access |
-|---|---|---|
-| Geocoding, parcel lookup | [geo.admin.ch API](https://api3.geo.admin.ch) (swisstopo) | REST |
-| Public-law restrictions on land | [Cadastre RDPPF Vaud](https://www.rdppf.vd.ch) | Web service (PDF/XML/JSON) |
-| Cantonal geodata | [Guichet cartographique VD](https://www.vd.ch/territoire-et-construction/cadastre-et-geoinformation) | WMS |
-| Lausanne zoning | Plan général d'affectation (PGA 2006) + modification (MPGA), [lausanne.ch](https://www.lausanne.ch) | PDF → RAG |
-| Special land-use plans | Lausanne city map portal | Download |
-| Building law | LATC / RLATC (Vaud), LAT / OAT ([Fedlex](https://www.fedlex.admin.ch)) | Text → RAG |
-| Existing buildings | RegBL/GWR (FSO), RCBat VD | REST / download |
-| Solar potential | Sonnendach (SFOE, via geo.admin) | REST |
-| Building permits in progress | VD permit layer (public inquiries) | WMS |
-| Permit procedure | [vd.ch permits](https://www.vd.ch/territoire-et-construction/permis-de-construire), ACTIS-CAMAC guides | Text → RAG |
-| Mortgage rates | SNB data portal, FOH reference rate | Download |
-| Construction price index | FSO | Download |
-| Energy subsidies | Programme Bâtiments, Canton of Vaud | Text → RAG |
-| Open data catalog | [opendata.swiss](https://opendata.swiss) | CKAN API |
-
 ## Tech stack
 
 - **LLM:** Apertus 1.5 (via Public AI inference)
@@ -105,7 +86,7 @@ Feasibility study  →  Building permit  →  Financial study  →  Construction
 - [ ] Summary card UI with sources
 - [ ] Demo script
 
-**Beyond the hackathon:** more communes and cantons, more use cases (extensions, solar panels, heat pumps), an admin console for administrations to plug in their own data, and DE/IT/RM support.
+**Beyond the hackathon:** more communes and cantons, more use cases (extensions, solar panels, heat pumps), an admin console for administrations to plug in their own data, and FR/DE/IT/RM support.
 
 ## Disclaimer
 
