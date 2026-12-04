@@ -63,7 +63,7 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px max(4vw, 16px);
+  padding: 10px max(4vw, 16px);
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(10px);
@@ -75,24 +75,18 @@ a {
   gap: 10px;
 }
 
-.logo-mark,
-.avatar {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 4px;
-  background: var(--red);
-  color: #fff;
-  font-weight: 800;
-  font-size: 14px;
+.logo {
+  display: flex;
 }
 
-.logo-text {
-  font-weight: 800;
-  font-size: 20px;
-  letter-spacing: -0.02em;
+.logo img {
+  display: block;
+  height: 42px;
+  width: auto;
+}
+
+.avatar {
+  flex: none;
 }
 
 .tagline {
@@ -180,7 +174,7 @@ a {
 
 .lede {
   max-width: 60ch;
-  margin: 16px 0 28px;
+  margin: 16px 0 0;
   color: var(--mute);
   font-size: 17px;
 }
@@ -294,7 +288,7 @@ a {
 }
 
 .msg.assistant .avatar {
-  margin-top: 2px;
+  margin-top: -1px;
 }
 
 .answer {
@@ -467,22 +461,38 @@ a {
   max-width: 780px;
   margin: 0 auto;
   padding: 8px 20px 4px;
-  background: linear-gradient(transparent, var(--bg) 24px);
+  background: linear-gradient(transparent, var(--bg) 40px);
 }
 
+/* The composer is the logo's frame: an ink outline with the alphorn player on its top edge. */
 .composer {
+  --frame: 2px;
+  position: relative;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  margin-top: 74px; /* room for the alphorn player */
+  border: var(--frame) solid var(--ink);
+  border-radius: 20px;
   padding: 12px 12px 8px 16px;
   background: var(--surface);
   box-shadow: 0 6px 24px -12px rgb(0 0 0 / 0.25);
   transition: border-color 0.15s;
 }
 
-.composer:focus-within {
-  border-color: var(--ink);
+.composer-figure {
+  position: absolute;
+  right: 34px;
+  bottom: calc(100% + var(--frame) - 0.5px);
+  width: 158px;
+  aspect-ratio: 316 / 153;
+  background: var(--ink);
+  mask: url('./assets/alphorn.png') center / contain no-repeat;
+  pointer-events: none;
+  transition: background-color 0.15s;
+}
+
+.composer.dictating .composer-figure {
+  background: var(--red);
 }
 
 .composer.dictating {

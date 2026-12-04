@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { getHealth, newConversation, streamChat, transcribe } from './api.js'
 import { Mic, Speaker, micSupported, speechLang } from './audio.js'
-import { Icon } from './icons.jsx'
+import logoDark from './assets/logo-dark.png'
+import logoLight from './assets/logo-light.png'
+import { FlagMark, Icon } from './icons.jsx'
 import { describeCall, idleLabel } from './steps.js'
 import VoiceMode from './VoiceMode.jsx'
 
@@ -223,10 +225,10 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="logo-mark" aria-hidden="true">
-            H
-          </span>
-          <span className="logo-text">Helvox</span>
+          <picture className="logo">
+            <source srcSet={logoDark} media="(prefers-color-scheme: dark)" />
+            <img src={logoLight} alt="Helvox" />
+          </picture>
           <span className="tagline">Lausanne · construire sur sa parcelle</span>
         </div>
         <div className="topbar-right">
@@ -348,7 +350,7 @@ function Answer({ message, speaking, onReadAloud }) {
       className={`msg assistant ${message.mode === 'fallback' ? 'fallback' : ''} ${streaming ? 'streaming' : ''}`}
       aria-busy={streaming}
     >
-      <span className="avatar">H</span>
+      <FlagMark className="avatar" />
       <div className="answer">
         {tools.length > 0 && (
           // Open while Helvox works, folded once the answer starts.
@@ -527,6 +529,7 @@ function Composer({ value, onChange, onSubmit, onVoice, onError, speaker, busy, 
         onSubmit()
       }}
     >
+      <span className="composer-figure" aria-hidden="true" />
       {dictation === 'recording' ? (
         <div className="dictation" ref={meterRef}>
           <span className="rec-dot" />

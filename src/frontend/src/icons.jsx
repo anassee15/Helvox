@@ -80,3 +80,13 @@ export function Icon({ name, size = 20 }) {
     </svg>
   )
 }
+
+/** The Helvox mark: the Swiss flag tilted on its corner, as in the logo. */
+export function FlagMark({ size = 28, className }) {
+  return (
+    <svg className={className} width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="6" y="6" width="20" height="20" rx="2" transform="rotate(45 16 16)" fill="#da291c" />
+      <path d="M11.6 11.6l8.8 8.8M20.4 11.6l-8.8 8.8" stroke="#fff" strokeWidth="3.8" />
+    </svg>
+  )
+}
