@@ -56,7 +56,7 @@ export default function Sidebar({ open, onToggle, conversations, activeId, onSel
           <span className="new-dot" aria-hidden="true">
             <Icon name="plus" size={14} strokeWidth={2.4} />
           </span>
-          Nouvelle conversation
+          New conversation
         </button>
 
         <p className="side-heading">Recent</p>
