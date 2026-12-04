@@ -8,13 +8,13 @@ import { Icon } from './icons.jsx'
 export default function Sidebar({ open, onToggle, conversations, activeId, onSelect, onNew, onDelete }) {
   if (!open) {
     return (
-      <aside className="sidebar rail" aria-label="Historique des conversations">
+      <aside className="sidebar rail" aria-label="Conversation history">
         <button
           type="button"
           className="side-btn"
           onClick={onToggle}
-          aria-label="Afficher l’historique"
-          title="Afficher l’historique"
+          aria-label="Show history"
+          title="Show history"
           aria-expanded="false"
         >
           <Icon name="panel" size={18} />
@@ -23,8 +23,8 @@ export default function Sidebar({ open, onToggle, conversations, activeId, onSel
           type="button"
           className="new-dot"
           onClick={onNew}
-          aria-label="Nouvelle conversation"
-          title="Nouvelle conversation"
+          aria-label="New conversation"
+          title="New conversation"
         >
           <Icon name="plus" size={14} strokeWidth={2.4} />
         </button>
@@ -34,18 +34,18 @@ export default function Sidebar({ open, onToggle, conversations, activeId, onSel
 
   return (
     <>
-      <button type="button" className="sidebar-backdrop" onClick={onToggle} aria-label="Fermer l’historique" tabIndex={-1} />
-      <aside className="sidebar open" aria-label="Historique des conversations">
+      <button type="button" className="sidebar-backdrop" onClick={onToggle} aria-label="Close history" tabIndex={-1} />
+      <aside className="sidebar open" aria-label="Conversation history">
         <div className="sidebar-top">
-          <button type="button" className="logo-btn" onClick={onNew} aria-label="Nouvelle conversation" title="Nouvelle conversation">
+          <button type="button" className="logo-btn" onClick={onNew} aria-label="New conversation" title="New conversation">
             <Mark size={28} />
           </button>
           <button
             type="button"
             className="side-btn"
             onClick={onToggle}
-            aria-label="Masquer l’historique"
-            title="Masquer l’historique"
+            aria-label="Hide history"
+            title="Hide history"
             aria-expanded="true"
           >
             <Icon name="panel" size={18} />
@@ -59,10 +59,10 @@ export default function Sidebar({ open, onToggle, conversations, activeId, onSel
           Nouvelle conversation
         </button>
 
-        <p className="side-heading">Récents</p>
-        <nav className="side-list" aria-label="Conversations récentes">
+        <p className="side-heading">Recent</p>
+        <nav className="side-list" aria-label="Recent conversations">
           {conversations.length === 0 ? (
-            <p className="side-empty">Vos conversations apparaîtront ici.</p>
+            <p className="side-empty">Your conversations will appear here.</p>
           ) : (
             conversations.map((c) => (
               <div key={c.id} className="side-row" aria-current={c.id === activeId ? 'page' : undefined}>
@@ -73,8 +73,8 @@ export default function Sidebar({ open, onToggle, conversations, activeId, onSel
                   type="button"
                   className="side-delete"
                   onClick={() => onDelete(c.id)}
-                  aria-label={`Supprimer la conversation « ${c.title} »`}
-                  title="Supprimer cette conversation"
+                  aria-label={`Delete the conversation “${c.title}”`}
+                  title="Delete this conversation"
                 >
                   <Icon name="trash" size={15} />
                 </button>
@@ -85,7 +85,7 @@ export default function Sidebar({ open, onToggle, conversations, activeId, onSel
 
         <p className="side-privacy">
           <Icon name="lock" size={14} />
-          Historique gardé dans ce navigateur, jamais sur un serveur.
+          History is kept in your browser.
         </p>
       </aside>
     </>

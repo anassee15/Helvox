@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { audienceLabel } from './Audience.jsx'
+import { audienceTag } from './Audience.jsx'
 import { Mark } from './brand.jsx'
 import { Icon } from './icons.jsx'
 import Markdown from './Markdown.jsx'
@@ -29,11 +29,11 @@ export default function Answer({ message, speaking, onReadAloud, large = false }
           <details className="trace" open={working || undefined}>
             <summary>
               {working ? (
-                'Helvox consulte les sources officielles…'
+                'Helvox is checking the official sources…'
               ) : (
                 <>
                   <Icon name="check" size={14} strokeWidth={2.2} />
-                  {`${tools.length} étape${tools.length > 1 ? 's' : ''} de recherche`}
+                  {`${tools.length} research step${tools.length > 1 ? 's' : ''}`}
                 </>
               )}
               <Icon name="chevron" size={14} />
@@ -52,7 +52,7 @@ export default function Answer({ message, speaking, onReadAloud, large = false }
                       {label}
                       {detail && <span className="step-detail"> · {detail}</span>}
                       {state === 'running' && <span className="dots" />}
-                      {state === 'failed' && <span className="step-detail"> (indisponible)</span>}
+                      {state === 'failed' && <span className="step-detail"> (unavailable)</span>}
                     </span>
                   </li>
                 )
@@ -91,17 +91,17 @@ export default function Answer({ message, speaking, onReadAloud, large = false }
                 type="button"
                 className={`icon-btn small ${speaking ? 'active' : ''}`}
                 onClick={onReadAloud}
-                aria-label={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
-                title={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
+                aria-label={speaking ? 'Stop reading' : 'Read aloud'}
+                title={speaking ? 'Stop reading' : 'Read aloud'}
               >
                 <Icon name={speaking ? 'stop' : 'speaker'} size={16} />
               </button>
             )}
-            <button type="button" className="icon-btn small" onClick={copy} aria-label="Copier" title="Copier">
+            <button type="button" className="icon-btn small" onClick={copy} aria-label="Copy" title="Copy">
               <Icon name={copied ? 'check' : 'copy'} size={16} />
             </button>
             {message.audience && message.mode !== 'fallback' && (
-              <span className="answer-audience">Réponse {audienceLabel(message.audience).toLowerCase()}</span>
+              <span className="answer-audience">{audienceTag(message.audience)}</span>
             )}
           </div>
         )}

@@ -34,7 +34,7 @@ export function Composer({
   voiceAvailable,
   modelPicker,
   rows = 1,
-  placeholder = 'Posez votre question…',
+  placeholder = 'Ask your question…',
 }) {
   const [dictation, setDictation] = useState(null) // null | 'recording' | 'transcribing'
   const textRef = useRef(null)
@@ -57,7 +57,7 @@ export function Composer({
     try {
       mic = await Mic.open(ctx)
     } catch {
-      onError('Le micro n’est pas accessible. Autorisez-le dans le navigateur.')
+      onError('The microphone is not available. Allow it in your browser.')
       return
     }
     const recording = mic.record()
@@ -94,7 +94,7 @@ export function Composer({
       const { text } = await transcribe(await recording.stop(), { turnId: draftTurn() })
       if (text) onChange(value ? `${value.trimEnd()} ${text}` : text)
     } catch {
-      onError('La transcription a échoué. Réessayez ou écrivez votre question.')
+      onError('Transcription failed. Try again or type your question.')
     } finally {
       setDictation(null)
       textRef.current?.focus()
@@ -136,7 +136,7 @@ export function Composer({
               <i key={i} style={{ '--i': i }} />
             ))}
           </span>
-          <span className="dictation-label">Je vous écoute… cliquez sur ✓ pour terminer</span>
+          <span className="dictation-label">Listening… click ✓ when you are done</span>
         </div>
       ) : (
         <textarea
@@ -145,7 +145,7 @@ export function Composer({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={dictation === 'transcribing' ? 'Transcription…' : placeholder}
-          aria-label="Votre question"
+          aria-label="Your question"
           maxLength={MAX_LENGTH}
           rows={rows}
           autoFocus
@@ -156,7 +156,7 @@ export function Composer({
       <div className="composer-bar">
         <div className="composer-side">
           {recording ? (
-            <button type="button" className="square-btn" onClick={cancelDictation} aria-label="Annuler la dictée" title="Annuler">
+            <button type="button" className="square-btn" onClick={cancelDictation} aria-label="Cancel dictation" title="Cancel">
               <Icon name="close" size={18} />
             </button>
           ) : (
@@ -166,8 +166,8 @@ export function Composer({
                 className="square-btn"
                 onClick={startDictation}
                 disabled={dictation === 'transcribing'}
-                aria-label="Dicter votre question"
-                title="Dicter"
+                aria-label="Dictate your question"
+                title="Dictate"
               >
                 <Icon name="mic" size={18} />
               </button>
@@ -178,11 +178,11 @@ export function Composer({
         <div className="composer-side">
           {modelPicker}
           {recording ? (
-            <button type="button" className="send-btn" onClick={stopDictation} aria-label="Terminer la dictée" title="Terminer">
+            <button type="button" className="send-btn" onClick={stopDictation} aria-label="Finish dictation" title="Finish">
               <Icon name="check" size={18} strokeWidth={2.2} />
             </button>
           ) : hasText || !voiceAvailable ? (
-            <button type="submit" className="send-btn" disabled={busy || !hasText} aria-label="Envoyer" title="Envoyer (Entrée)">
+            <button type="submit" className="send-btn" disabled={busy || !hasText} aria-label="Send" title="Send (Enter)">
               <Icon name="send" size={18} strokeWidth={2} />
             </button>
           ) : (
@@ -191,8 +191,8 @@ export function Composer({
               className="voice-btn"
               onClick={onVoice}
               disabled={busy || dictation === 'transcribing'}
-              aria-label="Passer en mode vocal"
-              title="Conversation vocale"
+              aria-label="Switch to voice mode"
+              title="Voice conversation"
             >
               <Icon name="wave" size={18} strokeWidth={2} />
             </button>
@@ -211,11 +211,11 @@ export function ModelPicker({ health, models, value, onChange }) {
   const menuRef = useRef(null)
 
   const state = health === undefined ? 'pending' : health?.llm_configured ? 'ok' : 'down'
-  const label = health === undefined ? 'Connexion…' : health === null ? 'Serveur hors ligne' : modelLabel(value)
+  const label = health === undefined ? 'Connecting…' : health === null ? 'Server offline' : modelLabel(value)
   const statusText = {
-    pending: 'Connexion au serveur…',
-    ok: 'Connecté',
-    down: health === null ? 'Serveur hors ligne' : 'Clé API manquante',
+    pending: 'Connecting to the server…',
+    ok: 'Connected',
+    down: health === null ? 'Server offline' : 'API key missing',
   }[state]
 
   useEffect(() => {
@@ -262,7 +262,7 @@ export function ModelPicker({ health, models, value, onChange }) {
         disabled={!health}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={health ? `Choisir le modèle de langage (${value}, ${statusText})` : statusText}
+        title={health ? `Choose the language model (${value}, ${statusText})` : statusText}
       >
         <span className={`status-dot ${state}`} aria-hidden="true" />
         <span className="model-name">{label}</span>
@@ -271,8 +271,8 @@ export function ModelPicker({ health, models, value, onChange }) {
 
       {open && (
         <div className="menu" ref={menuRef} onKeyDown={onMenuKey}>
-          <p className="menu-title">Modèle de langage</p>
-          <div role="listbox" aria-label="Modèle de langage">
+          <p className="menu-title">Language model</p>
+          <div role="listbox" aria-label="Language model">
             {models.map((id) => (
               <button
                 key={id}
@@ -288,7 +288,7 @@ export function ModelPicker({ health, models, value, onChange }) {
                 <span className="menu-item-text">
                   <span className="menu-item-name">
                     {modelLabel(id)}
-                    {id === health.llm_model && <span className="tag">par défaut</span>}
+                    {id === health.llm_model && <span className="tag">default</span>}
                   </span>
                   <span className="menu-item-id">{id}</span>
                 </span>

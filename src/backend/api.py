@@ -25,9 +25,9 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 logger = logging.getLogger("uvicorn.error")
 
 FALLBACK_REPLY = (
-    "Le modèle de langage est indisponible pour le moment. Réessayez dans un instant.\n\n"
-    "Pour toute question sur un projet de construction, adressez-vous à la "
-    "Commune de Lausanne, service des permis de construire."
+    "The language model is unavailable right now. Please try again in a moment.\n\n"
+    "For any question about a building project, contact the "
+    "Commune de Lausanne, building permits office."
 )
 
 

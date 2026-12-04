@@ -5,13 +5,15 @@
 export const AUDIENCES = [
   {
     id: 'citizen',
-    label: 'Particulier',
-    description: 'Explications simples et prochaines étapes',
+    label: 'Individual',
+    description: 'Plain explanations and next steps',
+    tag: 'Answer for individuals',
   },
   {
     id: 'expert',
     label: 'Expert',
-    description: 'Réponse détaillée, valeurs et articles de loi',
+    description: 'Detailed answer, values and legal articles',
+    tag: 'Answer for experts',
   },
 ]
 
@@ -21,8 +23,9 @@ export function isAudience(id) {
   return AUDIENCES.some((a) => a.id === id)
 }
 
-export function audienceLabel(id) {
-  return AUDIENCES.find((a) => a.id === id)?.label ?? ''
+/** "Answer for experts": shown under an answer. */
+export function audienceTag(id) {
+  return AUDIENCES.find((a) => a.id === id)?.tag ?? ''
 }
 
 /**
@@ -31,7 +34,7 @@ export function audienceLabel(id) {
  */
 export function AudienceSwitch({ value, onChange, detailed = false }) {
   return (
-    <div className={`audience ${detailed ? 'detailed' : ''}`} role="radiogroup" aria-label="Type de réponse">
+    <div className={`audience ${detailed ? 'detailed' : ''}`} role="radiogroup" aria-label="Type of answer">
       {AUDIENCES.map((a) => (
         <button
           key={a.id}

@@ -83,13 +83,13 @@ const STEPS = {
 }
 
 const STEP_OF_LABEL = {
-  'Recherche de l’adresse': 'address',
-  'Identification de la parcelle': 'parcel',
-  'Identification de la parcelle au cadastre': 'parcel',
-  'Recherche de la zone à bâtir': 'zone',
-  'Lecture des restrictions de droit public (RDPPF)': 'restrictions',
-  'Recherche dans le règlement communal (RPGA)': 'regulation',
-  'Lecture du règlement communal (RPGA)': 'regulation',
+  'Looking up the address': 'address',
+  'Identifying the plot': 'parcel',
+  'Finding the plot in the land register': 'parcel',
+  'Looking up the building zone': 'zone',
+  'Reading the public-law restrictions (RDPPF)': 'restrictions',
+  'Searching the municipal regulations (RPGA)': 'regulation',
+  'Reading the municipal regulations (RPGA)': 'regulation',
 }
 
 const phrase = (phrases, language) => phrases[language] ?? phrases.fra

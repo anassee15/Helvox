@@ -18,69 +18,78 @@ import Sidebar from './Sidebar.jsx'
 import { speechText } from './speechText.js'
 import VoiceMode from './VoiceMode.jsx'
 
-// Example questions on the welcome screen, by topic and audience. A click asks the question.
+// Example questions on the welcome screen, by topic and audience: one per language
+// Helvox answers in (the agent replies in the language of the question). A click asks it.
 const TOPICS = [
   {
-    id: 'construire',
-    label: 'Construire',
+    id: 'build',
+    label: 'Build',
     questions: {
       citizen: [
-        'Puis-je construire une maison au chemin des Fleurettes 12, 1007 Lausanne ?',
-        'Quelle surface puis-je bâtir sur ma parcelle à l’avenue de Béthusy 50 ?',
-        'Quelles restrictions s’appliquent au chemin de Montolivet 20 ?',
+        ['fr', 'Puis-je construire une maison au chemin des Fleurettes 12, 1007 Lausanne ?'],
+        ['en', 'Can I build a house at chemin de Montolivet 20, 1006 Lausanne?'],
+        ['de', 'Darf ich am chemin des Fleurettes 12 in Lausanne ein Haus bauen?'],
+        ['it', 'Quali restrizioni valgono per il chemin de Montolivet 20 a Losanna?'],
       ],
       expert: [
-        'Quel indice d’utilisation du sol s’applique à l’avenue de Béthusy 50, avec la référence du règlement ?',
-        'Quelles restrictions RDPPF grèvent la parcelle du chemin de Montolivet 20 ?',
-        'Surface de plancher déterminante constructible au chemin des Fleurettes 12, 1007 Lausanne ?',
+        ['fr', 'Quel indice d’utilisation du sol s’applique au chemin des Fleurettes 12, 1007 Lausanne, avec la référence du règlement ?'],
+        ['en', 'Which public-law restrictions (RDPPF) encumber the plot at chemin de Montolivet 20, 1006 Lausanne?'],
+        ['de', 'Welche Gebäudehöhe und welche Grenzabstände gelten am chemin des Fleurettes 12 in Lausanne, mit Artikelverweis?'],
+        ['it', 'Quale superficie di piano determinante è edificabile al chemin de Montolivet 20 a Losanna?'],
       ],
     },
   },
   {
-    id: 'demarches',
-    label: 'Permis et démarches',
+    id: 'permits',
+    label: 'Permits & procedures',
     questions: {
       citizen: [
-        'Quelles démarches pour obtenir un permis de construire à Lausanne ?',
-        'Combien de temps dure la mise à l’enquête publique ?',
-        'Quels documents joindre à une demande de permis ?',
+        ['fr', 'Quelles démarches pour obtenir un permis de construire à Lausanne ?'],
+        ['en', 'How long does the public inquiry (mise à l’enquête) take in Lausanne?'],
+        ['de', 'Welche Unterlagen brauche ich für ein Baugesuch in Lausanne?'],
+        ['it', 'Mi serve un permesso per ampliare la mia casa a Losanna?'],
       ],
       expert: [
-        'Agrandissement d’une villa : permis de construire ou dispense d’enquête selon la LATC ?',
-        'Quelles pièces la CAMAC exige-t-elle pour un dossier de demande de permis ?',
-        'Quels délais légaux pour l’enquête publique et les oppositions selon la LATC ?',
+        ['fr', 'Agrandissement d’une villa : permis de construire ou dispense d’enquête selon la LATC ?'],
+        ['en', 'Which documents does CAMAC require for a building permit application in Vaud?'],
+        ['de', 'Welche gesetzlichen Fristen gelten für die öffentliche Auflage und die Einsprachen nach LATC?'],
+        ['it', 'Quali servizi cantonali vengono consultati tramite la CAMAC per una domanda di costruzione?'],
       ],
     },
   },
   {
-    id: 'zone',
-    label: 'Zones et règlements',
+    id: 'zones',
+    label: 'Zones & regulations',
     questions: {
       citizen: [
-        'Dans quelle zone se trouve l’avenue de Béthusy 50 ?',
-        'Quelle hauteur est autorisée en zone mixte de moyenne densité ?',
-        'Que dit l’article 101 du règlement communal ?',
+        ['fr', 'Dans quelle zone se trouve le chemin des Fleurettes 12 à Lausanne ?'],
+        ['en', 'What height is allowed in a medium-density mixed zone in Lausanne?'],
+        ['de', 'Was bedeutet die Zone meines Grundstücks am chemin de Montolivet 20 in Lausanne?'],
+        ['it', 'Cosa dice l’articolo 101 del regolamento comunale di Losanna?'],
       ],
       expert: [
-        'Règles de hauteur et de distance aux limites en zone mixte de moyenne densité du PGA ?',
-        'Que prévoit l’article 101 du règlement du PGA, et quelles exceptions s’appliquent ?',
-        'Affectation et restrictions de droit public de l’avenue de Béthusy 50 ?',
+        ['fr', 'Règles de hauteur et de distance aux limites en zone mixte de moyenne densité du PGA ?'],
+        ['en', 'What does article 101 of the Lausanne PGA regulation provide, and which exceptions apply?'],
+        ['de', 'Nutzungszone und öffentlich-rechtliche Eigentumsbeschränkungen am chemin des Fleurettes 12 in Lausanne?'],
+        ['it', 'Quali regole del RPGA valgono per gli spazi verdi e i posteggi in zona urbana a Losanna?'],
       ],
     },
   },
   {
-    id: 'financement',
-    label: 'Financement',
+    id: 'financing',
+    label: 'Financing',
     questions: {
       citizen: [
-        'Avec 150 000 CHF de revenu, puis-je financer un projet à 1,2 million ?',
-        'Combien de fonds propres faut-il pour construire ?',
-        'Puis-je utiliser mon 2e pilier pour construire ?',
+        ['fr', 'Avec 150 000 CHF de revenu, puis-je financer un projet à 1,2 million ?'],
+        ['en', 'How much equity do I need to build a house?'],
+        ['de', 'Kann ich mein Pensionskassenguthaben (2. Säule) für den Hausbau verwenden?'],
+        ['it', 'Posso usare il mio terzo pilastro come fondi propri?'],
       ],
       expert: [
-        'Tenabilité : revenu brut 150 000 CHF, projet 1,2 million, fonds propres 300 000 CHF dont 100 000 CHF de 2e pilier ?',
-        'Quelles règles s’appliquent aux fonds propres durs et au 2e pilier dans un financement ?',
-        'Quels taux théorique, amortissement et frais d’entretien pour le calcul de tenabilité ?',
+        ['fr', 'Tenabilité : revenu brut 150 000 CHF, projet 1,2 million, fonds propres 300 000 CHF dont 100 000 CHF de 2e pilier ?'],
+        ['en', 'Which rules apply to hard equity and second-pillar funds in a Swiss mortgage?'],
+        ['de', 'Welcher kalkulatorische Zinssatz, welche Amortisation und welche Nebenkosten gelten für die Tragbarkeitsrechnung?'],
+        ['it', 'Sostenibilità: reddito lordo 180 000 CHF, progetto da 1,4 milioni, fondi propri 320 000 CHF?'],
       ],
     },
   },
@@ -115,8 +124,9 @@ const stored = {
 
 // Rough language guess for reading a typed answer aloud with the fallback voice.
 function guessLanguage(text) {
-  if (/\b(ich|und|nicht|Grundstück|bauen|kann|Sie)\b/.test(text)) return 'deu'
-  if (/\b(posso|della|costruire|terreno|sono|quale)\b/.test(text)) return 'ita'
+  if (/\b(ich|und|nicht|Grundstück|bauen|kann|Sie|welche)\b/i.test(text)) return 'deu'
+  if (/\b(posso|della|costruire|terreno|sono|quale|quali|cosa)\b/i.test(text)) return 'ita'
+  if (/\b(the|can|what|which|how|my|is|does)\b/i.test(text)) return 'eng'
   return 'fra'
 }
 
@@ -286,7 +296,7 @@ export default function App() {
       if (e.name === 'AbortError') return // the user left this conversation
       draftTurn.current = turnId
       setInput(content) // put it back for a retry
-      setError('Impossible de joindre le serveur. Vérifiez que le backend tourne.')
+      setError('Cannot reach the server. Check that the backend is running.')
     }
   }
 
@@ -298,7 +308,7 @@ export default function App() {
     const message = messages[index]
     setSpeakingIndex(index)
     const voice = await speaker.say(speechText(message.content), speechLang(message.language), message.turnId)
-    if (voice === 'none') setError('Lecture audio impossible dans ce navigateur.')
+    if (voice === 'none') setError('This browser cannot play audio.')
     setSpeakingIndex((current) => (current === index ? null : current))
   }
 
@@ -369,10 +379,10 @@ export default function App() {
       rows={empty ? 2 : 1}
       placeholder={
         !empty
-          ? 'Répondre à Helvox…'
+          ? 'Reply to Helvox…'
           : audience === 'expert'
-            ? 'Parcelle, zone, article de règlement, procédure, tenabilité…'
-            : 'Posez votre question sur une démarche, une parcelle, un permis…'
+            ? 'Plot, zone, regulation article, procedure, affordability… in FR, DE, IT or EN'
+            : 'Ask about a procedure, a plot, a permit… in your own language'
       }
       modelPicker={<ModelPicker health={health} models={models} value={model} onChange={chooseModel} />}
     />
@@ -405,7 +415,7 @@ export default function App() {
                   <h1 className="home-logo">
                     <Logo />
                   </h1>
-                  <p className="home-lede">Comment puis-je vous aider&nbsp;?</p>
+                  <p className="home-lede">How can I help you?</p>
                 </div>
                 <AudienceSwitch value={audience} onChange={chooseAudience} detailed />
                 <Topics audience={audience} onAsk={sendTyped} />
@@ -414,8 +424,8 @@ export default function App() {
               </div>
             </main>
             <footer className="home-footer">
-              Réponses fondées sur les données publiques officielles, sources citées. Informations
-              indicatives, sans valeur juridique.
+              Answers grounded in official public data, with sources cited. Indicative information, not
+              legally binding.
             </footer>
           </>
         ) : (
@@ -425,8 +435,8 @@ export default function App() {
                 type="button"
                 className="logo-btn"
                 onClick={startNew}
-                aria-label="Nouvelle conversation"
-                title="Nouvelle conversation"
+                aria-label="New conversation"
+                title="New conversation"
               >
                 <Logo className="chat-logo" />
               </button>
@@ -441,7 +451,7 @@ export default function App() {
                     <div key={i} className="msg user">
                       {message.via === 'voice' && (
                         <span className="via">
-                          <Icon name="mic" size={13} /> Question vocale
+                          <Icon name="mic" size={13} /> Spoken question
                         </span>
                       )}
                       <p>{message.content}</p>
@@ -460,7 +470,7 @@ export default function App() {
             <div className="dock">
               {errorBox}
               {composer}
-              <p className="dock-note">Helvox peut se tromper : vérifiez auprès de la commune avant toute décision.</p>
+              <p className="dock-note">Helvox can make mistakes: check with the commune before any decision.</p>
             </div>
           </>
         )}
@@ -501,12 +511,15 @@ function Topics({ audience, onAsk }) {
         ))}
       </div>
       {topic && (
-        <ul className="topic-questions" aria-label={`Exemples · ${topic.label}`}>
-          {topic.questions[audience].map((q) => (
+        <ul className="topic-questions" aria-label={`Examples · ${topic.label}`}>
+          {topic.questions[audience].map(([lang, q]) => (
             <li key={q}>
-              <button type="button" className="topic-question" onClick={() => onAsk(q)}>
+              <button type="button" className="topic-question" onClick={() => onAsk(q)} lang={lang}>
                 <Icon name="arrowUpRight" size={16} />
-                {q}
+                <span className="topic-question-text">{q}</span>
+                <span className="q-lang" aria-hidden="true">
+                  {lang.toUpperCase()}
+                </span>
               </button>
             </li>
           ))}

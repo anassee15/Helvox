@@ -17,33 +17,33 @@ const MAX_TURN_MS = 30_000
 const MIC_READY_MAX_MS = 1500
 
 const PHASES = {
-  starting: 'Activation du micro…',
-  listening: 'Je vous écoute',
-  transcribing: 'Transcription…',
-  thinking: 'Recherche dans les sources officielles',
-  speaking: 'Helvox répond',
-  paused: 'Micro coupé',
-  error: 'Un problème est survenu',
+  starting: 'Turning on the microphone…',
+  listening: 'Listening',
+  transcribing: 'Transcribing…',
+  thinking: 'Searching the official sources',
+  speaking: 'Helvox is answering',
+  paused: 'Microphone off',
+  error: 'Something went wrong',
 }
 
 const HINTS = {
-  starting: 'Attendez « Je vous écoute » pour parler.',
-  listening: 'Parlez, puis marquez une pause pour envoyer.',
-  transcribing: 'Votre question va s’afficher ci-dessus.',
-  thinking: 'Les étapes s’affichent au-dessus. Comptez 20 à 40 secondes.',
-  speaking: 'Touchez le cercle pour l’interrompre et reprendre la parole.',
-  paused: 'Réactivez le micro, ou touchez le cercle, pour reprendre.',
-  error: 'Touchez le cercle pour réessayer.',
+  starting: 'Wait for “Listening” before you speak.',
+  listening: 'Speak, then pause to send.',
+  transcribing: 'Your question will appear above.',
+  thinking: 'The steps appear above. Allow 20 to 40 seconds.',
+  speaking: 'Tap the circle to interrupt and speak again.',
+  paused: 'Turn the microphone back on, or tap the circle, to continue.',
+  error: 'Tap the circle to try again.',
 }
 
-const WRITING_HINT = 'La réponse s’affiche ci-dessus et est lue au fur et à mesure.'
+const WRITING_HINT = 'The answer appears above and is read out as it is written.'
 
 // What a tap on the round button does in each phase (none: the button does nothing).
 const TAP_ACTIONS = {
-  listening: 'Envoyer maintenant',
-  speaking: 'Interrompre',
-  paused: 'Reprendre',
-  error: 'Réessayer',
+  listening: 'Send now',
+  speaking: 'Interrupt',
+  paused: 'Resume',
+  error: 'Try again',
 }
 
 /**
@@ -106,7 +106,7 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
           mic = await Mic.open(speaker.unlock())
         } catch {
           if (token !== s.listenToken || s.closed) return
-          setError('Le micro n’est pas accessible. Autorisez-le dans le navigateur, ou écrivez votre question.')
+          setError('The microphone is not available. Allow it in your browser, or type your question.')
           return go('error')
         }
         if (s.closed || token !== s.listenToken || s.mic) return mic.close()
@@ -152,16 +152,16 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
         go('speaking')
         s.spoken.end(answer.content).forEach((part) => s.speech.add(part))
         const voice = await s.speech.end()
-        if (voice === 'browser') setNotice('Voix ElevenLabs indisponible : réponse lue par la voix du navigateur.')
-        if (voice === 'none') setNotice('Lecture audio impossible dans ce navigateur : la réponse est affichée ci-dessus.')
+        if (voice === 'browser') setNotice('ElevenLabs voice unavailable: the answer is read by the browser’s voice.')
+        if (voice === 'none') setNotice('This browser cannot play audio: the answer is shown above.')
         if (!s.closed && s.phase === 'speaking') s.listen()
       } catch (e) {
         if (s.closed) return
         speaker.stop()
         setError(
           s.phase === 'transcribing'
-            ? 'La transcription a échoué. Réessayez, ou écrivez votre question.'
-            : 'Helvox n’a pas pu répondre. Réessayez dans un instant.',
+            ? 'Transcription failed. Try again, or type your question.'
+            : 'Helvox could not answer. Try again in a moment.',
         )
         console.error(e)
         go('error')
@@ -288,20 +288,20 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
   }
 
   const answering = phase === 'thinking' && writing
-  const label = answering ? 'Helvox rédige sa réponse' : PHASES[phase]
+  const label = answering ? 'Helvox is writing its answer' : PHASES[phase]
   const message = error || notice || (answering ? WRITING_HINT : HINTS[phase])
   const tapAction = TAP_ACTIONS[phase]
 
   const muted = phase === 'paused'
 
   return (
-    <div className={`voice-screen ${phase}`} role="dialog" aria-modal="true" aria-label="Conversation vocale">
+    <div className={`voice-screen ${phase}`} role="dialog" aria-modal="true" aria-label="Voice conversation">
       <header className="voice-header">
         <Logo className="voice-logo" />
         <div className="voice-meta">
           <span className="voice-live">
             <span className="voice-live-dot" aria-hidden="true" />
-            Mode vocal
+            Voice mode
           </span>
           {modelName && <span>{modelName}</span>}
         </div>
@@ -312,22 +312,22 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
           {turn ? (
             <>
               <div className="msg user large">
-                <span className="via">Vous, à voix haute</span>
+                <span className="via">You, spoken</span>
                 <p>{turn.question.content}</p>
               </div>
               {turn.answer && <Answer message={turn.answer} large />}
             </>
           ) : (
             <p className="voice-intro">
-              Posez votre question à voix haute, dans votre langue.
+              Ask your question out loud, in your own language.
               <br />
-              Par exemple : « Puis-je construire au chemin des Fleurettes 12 ? »
+              For example: “Can I build at chemin des Fleurettes 12?”
             </p>
           )}
         </div>
       </main>
 
-      <section className="voice-controls" aria-label="Commandes vocales">
+      <section className="voice-controls" aria-label="Voice controls">
         <div className="voice-buttons">
           <button
             type="button"
@@ -335,8 +335,8 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
             onClick={toggleMute}
             disabled={phase === 'starting' || phase === 'error'}
             aria-pressed={muted}
-            aria-label={muted ? 'Réactiver le micro' : 'Couper le micro'}
-            title={muted ? 'Réactiver le micro' : 'Couper le micro'}
+            aria-label={muted ? 'Turn the microphone on' : 'Turn the microphone off'}
+            title={muted ? 'Turn the microphone on' : 'Turn the microphone off'}
           >
             <Icon name={muted ? 'micOff' : 'mic'} size={20} />
           </button>
@@ -358,8 +358,8 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
             type="button"
             className="round-btn end"
             onClick={onClose}
-            aria-label="Terminer la conversation vocale"
-            title="Terminer (Échap)"
+            aria-label="End the voice conversation"
+            title="End (Esc)"
           >
             <Icon name="close" size={20} strokeWidth={2} />
           </button>
@@ -374,8 +374,8 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
         </div>
 
         <p className="voice-note">
-          Voix traitée par ElevenLabs pour la démo · Raisonnement sur Apertus, infrastructure publique ·
-          Informations indicatives
+          Voice processed by ElevenLabs for the demo · Reasoning on Apertus, public infrastructure ·
+          Indicative information only
         </p>
       </section>
     </div>
