@@ -44,18 +44,27 @@ app = FastAPI(title="Helvox API", version="0.1.0", lifespan=lifespan)
 def health() -> HealthResponse:
     return HealthResponse(
         llm_configured=llm.api_key() is not None,
-        llm_model=llm.model_name(),
+        llm_model=llm.default_model(),
+        llm_models=llm.available_models(),
         skilder_configured=skilder.is_configured(),
         tracing_enabled=tracing.is_enabled(),
         speech_configured=speech.is_configured(),
     )
 
 
+def _check_model(request: ChatRequest) -> None:
+    """Only the models listed by /health may be chosen."""
+    if request.model is not None and request.model not in llm.available_models():
+        raise HTTPException(400, "unknown model")
+
+
 # Async for the MCP session; the agent runs the blocking LLM calls in threads.
 @app.post("/chat")
 async def chat(request: ChatRequest) -> ChatResponse:
+    _check_model(request)
     try:
-        return await agent.answer(request.messages, request.conversation_id)
+        with llm.use_model(request.model):
+            return await agent.answer(request.messages, request.conversation_id)
     except llm.LLMUnavailable as e:
         logger.warning("LLM unavailable: %s", e)
         return ChatResponse(reply=FALLBACK_REPLY, mode="fallback")
@@ -67,11 +76,13 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
     text arrive as they happen (see agent.answer), then one "done" event carries
     the ChatResponse. An unexpected failure ends with {"type": "error"}.
     """
+    _check_model(request)
     events: asyncio.Queue[dict | None] = asyncio.Queue()
 
     async def run() -> None:
         try:
-            response = await agent.answer(request.messages, request.conversation_id, events.put_nowait)
+            with llm.use_model(request.model):  # set inside the task: its context is its own
+                response = await agent.answer(request.messages, request.conversation_id, events.put_nowait)
             events.put_nowait({"type": "done", **response.model_dump()})
         except llm.LLMUnavailable as e:
             logger.warning("LLM unavailable: %s", e)

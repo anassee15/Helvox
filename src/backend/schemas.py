@@ -15,6 +15,8 @@ class ChatRequest(BaseModel):
     messages: list[Message] = Field(min_length=1, max_length=40)
     # Random id made by the web app for one conversation: groups its turns in Langfuse.
     conversation_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]+$")
+    # One of HealthResponse.llm_models; None uses the default model.
+    model: str | None = Field(default=None, max_length=128)
 
 
 class Source(BaseModel):
@@ -40,7 +42,8 @@ class ChatResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     llm_configured: bool
-    llm_model: str
+    llm_model: str  # the default model
+    llm_models: list[str]  # the models a chat request may choose, default first
     skilder_configured: bool
     tracing_enabled: bool
     speech_configured: bool

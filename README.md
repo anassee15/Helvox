@@ -90,6 +90,7 @@ make dev                # API on :8000, web app on http://localhost:5173
 |---|---|
 | `LLM_API_KEY` | API key of the Apertus provider (Infomaniak by default) |
 | `LLM_BASE_URL`, `LLM_MODEL` | Optional: use another OpenAI-compatible provider |
+| `LLM_MODELS` | Optional: other models of the same provider, comma-separated, offered in the model picker of the web app |
 | `SKILDER_MCP_URL`, `SKILDER_API_KEY` | Optional: tools from our [Skilder](https://docs.skilder.ai) workspace over MCP. Without them, or if Skilder can't be reached, the agent answers without tools. Check with `PYTHONPATH=src uv run python scripts/test_skilder.py` |
 | `SKILDER_ROLE`, `SKILDER_SKILLS` | Optional: the role and skills (separated by `;`) learned for each request. Default: `Land Development Feasibility` with `Swiss parcel and cadastre lookup;Lausanne RPGA` |
 | `SKILDER_ALLOW_WRITE` | `true` also gives the agent the skills' write tools. Off by default |
@@ -99,8 +100,8 @@ make dev                # API on :8000, web app on http://localhost:5173
 
 **API** (interactive docs on http://localhost:8000/docs)
 
-- `GET /health`: status and configured model
-- `POST /chat`: `{"messages": [{"role": "user", "content": "..."}]}` returns `{"reply", "sources", "mode"}`. `mode` is `fallback` when the model can't be reached. `tool_calls` lists the Skilder tools the agent called.
+- `GET /health`: status, default model (`llm_model`) and the models a chat may choose (`llm_models`)
+- `POST /chat`: `{"messages": [{"role": "user", "content": "..."}], "model": "..."}` (`model` optional) returns `{"reply", "sources", "mode"}`. `mode` is `fallback` when the model can't be reached. `tool_calls` lists the Skilder tools the agent called.
 - `POST /chat/stream`: same body, answered as Server-Sent Events, which the web app uses. Events: `tool_start` / `tool_end` (each tool call, live), `delta` (a piece of the answer: a step's text is held back for its first 1000 characters, so the reasoning Apertus writes before a tool call is not shown), `reset` (drop the text so far: it was reasoning after all), then `done` with the same JSON as `/chat`. Infomaniak does not parse tool calls when streaming, so the agent reads Apertus' raw `<|tools_prefix|>` syntax itself.
 - `POST /stt`: raw audio body (`Content-Type: audio/webm`, `audio/mp4`…) returns `{"text", "language"}`
 - `POST /tts`: `{"text": "..."}` returns MP3 audio. URLs and markup are removed before speaking. If it fails, the web app falls back to the browser's own voice

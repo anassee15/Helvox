@@ -64,8 +64,32 @@ def api_key() -> str | None:
     return os.getenv("LLM_API_KEY") or None
 
 
-def model_name() -> str:
+def default_model() -> str:
     return os.getenv("LLM_MODEL") or DEFAULT_MODEL
+
+
+def available_models() -> list[str]:
+    """Models the web app may choose from: the default one, then LLM_MODELS (comma-separated)."""
+    extra = (m.strip() for m in os.getenv("LLM_MODELS", "").split(","))
+    return list(dict.fromkeys([default_model(), *filter(None, extra)]))
+
+
+# Model chosen in the web app for the current request (None: the default one).
+_request_model: ContextVar[str | None] = ContextVar("request_model", default=None)
+
+
+@contextmanager
+def use_model(model: str | None) -> Iterator[None]:
+    """Use this model for every LLM call made inside the block, tasks and threads included."""
+    token = _request_model.set(model)
+    try:
+        yield
+    finally:
+        _request_model.reset(token)
+
+
+def model_name() -> str:
+    return _request_model.get() or default_model()
 
 
 def _client_options() -> dict:
