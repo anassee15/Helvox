@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import Answer from './Answer.jsx'
 import { transcribe } from './api.js'
 import { Mic, speechLang } from './audio.js'
+import { Logo, Mark } from './brand.jsx'
 import { Icon } from './icons.jsx'
+import { speechText } from './speechText.js'
 
 // Voice activity detection, tuned for a noisy room: the threshold follows the noise floor.
 const MIN_THRESHOLD = 0.012
@@ -45,31 +48,44 @@ const PHASES = {
   starting: 'Activation du micro…',
   listening: 'Je vous écoute',
   transcribing: 'Transcription…',
-  thinking: 'Helvox consulte les sources officielles',
+  thinking: 'Recherche dans les sources officielles',
   speaking: 'Helvox répond',
   paused: 'Micro coupé',
   error: 'Un problème est survenu',
 }
 
 const HINTS = {
-  listening: 'Parlez, puis marquez une pause. Touchez le cercle pour envoyer tout de suite.',
-  thinking: 'Cadastre, restrictions et règlement communal : comptez 20 à 40 secondes.',
-  speaking: 'Touchez le cercle pour interrompre.',
-  paused: 'Touchez le cercle pour reprendre.',
+  listening: 'Parlez, puis marquez une pause pour envoyer.',
+  transcribing: 'Votre question va s’afficher ci-dessus.',
+  thinking: 'Les étapes s’affichent au-dessus. Comptez 20 à 40 secondes.',
+  speaking: 'Touchez le cercle pour l’interrompre et reprendre la parole.',
+  paused: 'Réactivez le micro, ou touchez le cercle, pour reprendre.',
+  error: 'Touchez le cercle pour réessayer.',
+}
+
+const WRITING_HINT = 'La réponse s’affiche ci-dessus et sera lue dès qu’elle est complète.'
+
+// What a tap on the round button does in each phase (none: the button does nothing).
+const TAP_ACTIONS = {
+  listening: 'Envoyer maintenant',
+  speaking: 'Interrompre',
+  paused: 'Reprendre',
+  error: 'Réessayer',
 }
 
 /**
- * Full-screen voice conversation: listen -> transcribe -> ask the agent -> speak -> listen.
- * `ask(text, language)` adds the turn to the chat and resolves with the assistant message.
+ * Live voice conversation, full screen: listen -> transcribe -> ask the agent -> speak
+ * -> listen. `ask(text, language)` adds the turn to the chat and resolves with the
+ * assistant message. `turn` is the latest spoken { question, answer }, shown as it
+ * streams. `writing` is true once the answer text has started to stream.
  */
-export default function VoiceMode({ ask, speaker, onClose }) {
+export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelName }) {
   const [phase, setPhase] = useState('starting')
-  const [heard, setHeard] = useState('')
-  const [reply, setReply] = useState('')
   const [error, setError] = useState('')
   const [elapsed, setElapsed] = useState(0)
   const [notice, setNotice] = useState('')
   const orbRef = useRef(null)
+  const mainRef = useRef(null)
   const askRef = useRef(ask)
   askRef.current = ask
   // Mutable session state read by the animation loop and the async turn.
@@ -144,18 +160,14 @@ export default function VoiceMode({ ask, speaker, onClose }) {
         if (s.closed || s.phase !== 'transcribing') return // muted meanwhile
         if (!text?.trim()) return s.listen()
         s.language = language ?? s.language
-        setHeard(text.trim())
-        setReply('')
         go('thinking')
         const answer = await askRef.current(text.trim(), s.language)
-        if (s.closed) return
-        setReply(answer.content)
-        if (s.phase !== 'thinking') return // muted meanwhile: show the answer, don't speak
+        if (s.closed || s.phase !== 'thinking') return // muted meanwhile: show the answer, don't speak
         go('speaking')
         setNotice('')
-        const voice = await speaker.say(spokenVersion(answer.content, s.language), speechLang(s.language))
+        const voice = await speaker.say(speechText(spokenVersion(answer.content, s.language)), speechLang(s.language))
         if (voice === 'browser') setNotice('Voix ElevenLabs indisponible : réponse lue par la voix du navigateur.')
-        if (voice === 'none') setNotice('Lecture audio impossible dans ce navigateur. La réponse est affichée ci-dessous.')
+        if (voice === 'none') setNotice('Lecture audio impossible dans ce navigateur : la réponse est affichée ci-dessus.')
         if (!s.closed && s.phase === 'speaking') s.listen()
       } catch (e) {
         if (s.closed) return
@@ -207,6 +219,21 @@ export default function VoiceMode({ ask, speaker, onClose }) {
     }
   }, [speaker])
 
+  // The page underneath must not scroll behind the voice screen.
+  useEffect(() => {
+    const { overflow } = document.body.style
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = overflow
+    }
+  }, [])
+
+  // Follow the answer as it streams, unless the user scrolled up to read.
+  useEffect(() => {
+    const el = mainRef.current
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 200) el.scrollTop = el.scrollHeight
+  }, [turn])
+
   // The agent takes 20-40 s: show that it is still working.
   useEffect(() => {
     if (phase !== 'thinking') return
@@ -255,65 +282,97 @@ export default function VoiceMode({ ask, speaker, onClose }) {
     }
   }
 
-  const hint = HINTS[phase]
+  const answering = phase === 'thinking' && writing
+  const label = answering ? 'Helvox rédige sa réponse' : PHASES[phase]
+  const message = error || notice || (answering ? WRITING_HINT : HINTS[phase])
+  const tapAction = TAP_ACTIONS[phase]
+
+  const muted = phase === 'paused'
 
   return (
-    <div className="voice" role="dialog" aria-modal="true" aria-label="Conversation vocale">
-      <div className="voice-top">
-        <span className="voice-badge">
-          <span className="dot" /> Mode vocal
-        </span>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Fermer le mode vocal">
-          <Icon name="close" />
-        </button>
-      </div>
-
-      <div className="voice-stage">
-        <button
-          type="button"
-          ref={orbRef}
-          className={`orb ${phase}`}
-          onClick={tapOrb}
-          aria-label={hint ?? PHASES[phase]}
-        >
-          <span className="orb-ring" />
-          <span className="orb-ring r2" />
-          <span className="orb-core" />
-        </button>
-
-        <p className="voice-phase" aria-live="polite">
-          {PHASES[phase]}
-          {phase === 'thinking' && <span className="elapsed"> · {elapsed} s</span>}
-        </p>
-        {error ? <p className="voice-error">{error}</p> : hint && <p className="voice-hint">{hint}</p>}
-        {notice && <p className="voice-error">{notice}</p>}
-
-        <div className="voice-captions">
-          {heard && <p className="caption-user">« {heard} »</p>}
-          {reply && <p className="caption-reply">{reply}</p>}
+    <div className={`voice-screen ${phase}`} role="dialog" aria-modal="true" aria-label="Conversation vocale">
+      <header className="voice-header">
+        <Logo className="voice-logo" />
+        <div className="voice-meta">
+          <span className="voice-live">
+            <span className="voice-live-dot" aria-hidden="true" />
+            Mode vocal
+          </span>
+          {modelName && <span>{modelName}</span>}
         </div>
-      </div>
+      </header>
 
-      <div className="voice-controls">
-        <button
-          type="button"
-          className={`round-btn ${phase === 'paused' ? 'active' : ''}`}
-          onClick={toggleMute}
-          disabled={phase === 'starting' || phase === 'error'}
-          aria-label={phase === 'paused' ? 'Réactiver le micro' : 'Couper le micro'}
-          title={phase === 'paused' ? 'Réactiver le micro' : 'Couper le micro'}
-        >
-          <Icon name={phase === 'paused' ? 'micOff' : 'mic'} />
-        </button>
-        <button type="button" className="round-btn end" onClick={onClose} aria-label="Terminer" title="Terminer">
-          <Icon name="close" />
-        </button>
-      </div>
+      <main className="voice-main" ref={mainRef}>
+        <div className="voice-turn">
+          {turn ? (
+            <>
+              <div className="msg user large">
+                <span className="via">Vous, à voix haute</span>
+                <p>{turn.question.content}</p>
+              </div>
+              {turn.answer && <Answer message={turn.answer} large />}
+            </>
+          ) : (
+            <p className="voice-intro">
+              Posez votre question à voix haute, dans votre langue.
+              <br />
+              Par exemple : « Puis-je construire au chemin des Fleurettes 12 ? »
+            </p>
+          )}
+        </div>
+      </main>
 
-      <p className="voice-note">
-        Voix traitée par ElevenLabs pour la démo. Le raisonnement reste sur l’infrastructure publique
-        (Apertus).
-      </p>
+      <section className="voice-controls" aria-label="Commandes vocales">
+        <div className="voice-buttons">
+          <button
+            type="button"
+            className={`round-btn ${muted ? 'active' : ''}`}
+            onClick={toggleMute}
+            disabled={phase === 'starting' || phase === 'error'}
+            aria-pressed={muted}
+            aria-label={muted ? 'Réactiver le micro' : 'Couper le micro'}
+            title={muted ? 'Réactiver le micro' : 'Couper le micro'}
+          >
+            <Icon name={muted ? 'micOff' : 'mic'} size={20} />
+          </button>
+
+          <button
+            type="button"
+            ref={orbRef}
+            className="voice-orb"
+            onClick={tapOrb}
+            aria-label={tapAction ?? label}
+            title={tapAction}
+          >
+            <span className="orb-ring" aria-hidden="true" />
+            <span className="orb-ring r2" aria-hidden="true" />
+            {phase === 'error' ? <Icon name="retry" size={36} /> : <Mark className="orb-mark" size={52} />}
+          </button>
+
+          <button
+            type="button"
+            className="round-btn end"
+            onClick={onClose}
+            aria-label="Terminer la conversation vocale"
+            title="Terminer (Échap)"
+          >
+            <Icon name="close" size={20} strokeWidth={2} />
+          </button>
+        </div>
+
+        <div className="voice-status" aria-live="polite">
+          <p className="voice-phase">
+            {label}
+            {phase === 'thinking' && <span className="elapsed"> · {elapsed} s</span>}
+          </p>
+          {message && <p className={error || notice ? 'voice-error' : 'voice-hint'}>{message}</p>}
+        </div>
+
+        <p className="voice-note">
+          Voix traitée par ElevenLabs pour la démo · Raisonnement sur Apertus, infrastructure publique ·
+          Informations indicatives
+        </p>
+      </section>
     </div>
   )
 }

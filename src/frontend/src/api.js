@@ -10,8 +10,19 @@ const SPEECH_TIMEOUT_MS = 35_000
 // them in one session. A new conversation gets a new id.
 let conversationId = crypto.randomUUID()
 
+/** Starts a new conversation and returns its id. */
 export function newConversation() {
   conversationId = crypto.randomUUID()
+  return conversationId
+}
+
+/** Continues a conversation from the history (its calls join the same session). */
+export function resumeConversation(id) {
+  conversationId = id
+}
+
+export function currentConversation() {
+  return conversationId
 }
 
 async function request(path, options = {}, timeoutMs = 5_000) {
@@ -33,9 +44,10 @@ export async function getHealth() {
 /**
  * Asks the agent and reads its answer as it streams (Server-Sent Events).
  * onEvent gets each event: tool_start, tool_end, delta, reset (see backend agent).
+ * `model` is one of /health's llm_models (undefined: the server's default).
  * Resolves with the final { reply, sources, mode, tool_calls }.
  */
-export async function streamChat(messages, onEvent, signal) {
+export async function streamChat({ messages, model }, onEvent, signal) {
   const idle = new AbortController()
   let timer
   const touch = () => {
@@ -52,7 +64,7 @@ export async function streamChat(messages, onEvent, signal) {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages, conversation_id: conversationId }),
+        body: JSON.stringify({ messages, model, conversation_id: conversationId }),
         signal: AbortSignal.any([idle.signal, signal].filter(Boolean)),
       },
       CHAT_TIMEOUT_MS,

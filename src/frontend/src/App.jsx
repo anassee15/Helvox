@@ -1,46 +1,79 @@
 import { useEffect, useRef, useState } from 'react'
-import { getHealth, newConversation, streamChat, transcribe } from './api.js'
-import { Mic, Speaker, micSupported, speechLang } from './audio.js'
-import logoDark from './assets/logo-dark.png'
-import logoLight from './assets/logo-light.png'
-import { FlagMark, Icon } from './icons.jsx'
-import { describeCall, idleLabel } from './steps.js'
+import Answer from './Answer.jsx'
+import { currentConversation, getHealth, newConversation, resumeConversation, streamChat } from './api.js'
+import { Speaker, micSupported, speechLang } from './audio.js'
+import { Logo } from './brand.jsx'
+import { Composer, MAX_LENGTH, ModelPicker, modelLabel } from './Composer.jsx'
+import { loadConversations, saveConversations, titleOf, upsertConversation } from './history.js'
+import { Icon } from './icons.jsx'
+import Sidebar from './Sidebar.jsx'
+import { speechText } from './speechText.js'
 import VoiceMode from './VoiceMode.jsx'
 
-// Demo questions: one per step of the story, plus the multilingual moment.
-const SUGGESTIONS = [
+// Example questions on the welcome screen, by topic. A click asks the question.
+const TOPICS = [
   {
-    icon: 'parcel',
-    label: 'Faisabilité',
-    text: 'Puis-je construire une maison au chemin des Fleurettes 12, 1007 Lausanne ?',
+    id: 'construire',
+    label: 'Construire',
+    questions: [
+      'Puis-je construire une maison au chemin des Fleurettes 12, 1007 Lausanne ?',
+      'Quelle surface puis-je bâtir sur ma parcelle à l’avenue de Béthusy 50 ?',
+      'Quelles restrictions s’appliquent au chemin de Montolivet 20 ?',
+    ],
   },
   {
-    icon: 'ruler',
-    label: 'Zone et règles',
-    text: 'Dans quelle zone se trouve l’avenue de Béthusy 50 à Lausanne, et quelles règles s’y appliquent ?',
+    id: 'demarches',
+    label: 'Permis et démarches',
+    questions: [
+      'Quelles démarches pour obtenir un permis de construire à Lausanne ?',
+      'Combien de temps dure la mise à l’enquête publique ?',
+      'Quels documents joindre à une demande de permis ?',
+    ],
   },
   {
-    icon: 'doc',
-    label: 'Permis de construire',
-    text: 'Quelles démarches pour obtenir un permis de construire à Lausanne, et par où commencer ?',
+    id: 'zone',
+    label: 'Zones et règlements',
+    questions: [
+      'Dans quelle zone se trouve l’avenue de Béthusy 50 ?',
+      'Quelle hauteur est autorisée en zone mixte de moyenne densité ?',
+      'Que dit l’article 101 du règlement communal ?',
+    ],
   },
   {
-    icon: 'globe',
-    label: 'Auf Deutsch',
-    text: 'Kann ich am Chemin de Montolivet 20 in Lausanne ein Haus bauen?',
+    id: 'financement',
+    label: 'Financement',
+    questions: [
+      'Avec 150 000 CHF de revenu, puis-je financer un projet à 1,2 million ?',
+      'Combien de fonds propres faut-il pour construire ?',
+      'Puis-je utiliser mon 2e pilier pour construire ?',
+    ],
   },
 ]
 
-// Limits of the /chat request (see backend/schemas.py).
+// Limit of the /chat request (see backend/schemas.py).
 const MAX_HISTORY = 20
-const MAX_LENGTH = 4000
 
-const URL_PATTERN = /(https?:\/\/[^\s()<>]*[^\s()<>.,;:!?'"])/g
+// Below this width the open history covers the page, so it starts closed.
+const WIDE_SCREEN = '(min-width: 900px)'
 
-function statusLabel(health) {
-  if (health === undefined) return 'Connexion…'
-  if (health === null) return 'Backend hors ligne'
-  return health.llm_configured ? health.llm_model.split('/').pop() : 'Clé API manquante'
+const MODEL_KEY = 'helvox.model'
+
+// localStorage throws in some private modes: the choice then lasts for the page only.
+const stored = {
+  get: (key) => {
+    try {
+      return localStorage.getItem(key)
+    } catch {
+      return null
+    }
+  },
+  set: (key, value) => {
+    try {
+      localStorage.setItem(key, value)
+    } catch {
+      /* not persisted */
+    }
+  },
 }
 
 // Rough language guess for reading a typed answer aloud with the fallback voice.
@@ -73,28 +106,20 @@ function applyEvent(answer, event) {
   }
 }
 
-function Linkified({ text }) {
-  return text.split(URL_PATTERN).map((part, i) =>
-    i % 2 ? (
-      <a key={i} href={part} target="_blank" rel="noreferrer">
-        {part.replace(/^https?:\/\/(www\.)?/, '')}
-      </a>
-    ) : (
-      part
-    ),
-  )
-}
-
 export default function App() {
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [health, setHealth] = useState(undefined)
+  const [chosenModel, setChosenModel] = useState(() => stored.get(MODEL_KEY))
   const [voiceOpen, setVoiceOpen] = useState(false)
+  const [voiceFrom, setVoiceFrom] = useState(0) // first message of the voice session
   const [speakingIndex, setSpeakingIndex] = useState(null)
   const [speaker] = useState(() => new Speaker())
-  const bottomRef = useRef(null)
+  const [conversations, setConversations] = useState(loadConversations)
+  const [conversationId, setConversationId] = useState(currentConversation)
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia(WIDE_SCREEN).matches)
   const streamRef = useRef(null) // aborts the answer being streamed
 
   useEffect(() => {
@@ -103,13 +128,40 @@ export default function App() {
       .catch(() => setHealth(null))
   }, [])
 
-  // Follow the answer as it streams, unless the user scrolled up to read.
+  // Follow the answer as it streams, unless the user scrolled up to read. The page's
+  // very bottom, not the last message: the sticky dock would cover the last lines.
   useEffect(() => {
-    const nearBottom = window.innerHeight + window.scrollY > document.body.scrollHeight - 240
-    if (nearBottom || !loading) bottomRef.current?.scrollIntoView({ block: 'end' })
+    if (messages.length === 0) return
+    const page = document.documentElement
+    const nearBottom = window.innerHeight + window.scrollY > page.scrollHeight - 240
+    if (nearBottom || !loading) window.scrollTo({ top: page.scrollHeight })
   }, [messages, loading])
 
+  // Save the conversation in the history once an answer is complete.
+  useEffect(() => {
+    if (loading || messages.length === 0) return
+    const saved = conversations.find((c) => c.id === conversationId)
+    if (saved?.messages.length === messages.length) return
+    const next = upsertConversation(conversations, {
+      id: conversationId,
+      title: titleOf(messages),
+      messages,
+      updatedAt: Date.now(),
+    })
+    setConversations(next)
+    saveConversations(next)
+  }, [messages, loading, conversationId, conversations])
+
   const voiceAvailable = micSupported() && health?.speech_configured !== false
+
+  // The models the server accepts (an older backend only reports its default one).
+  const models = health ? (health.llm_models ?? [health.llm_model]) : []
+  const model = models.includes(chosenModel) ? chosenModel : health?.llm_model
+
+  function chooseModel(id) {
+    setChosenModel(id)
+    stored.set(MODEL_KEY, id)
+  }
 
   /** Sends a question; resolves with the assistant message, or throws. */
   async function ask(text, { via = 'text', language } = {}) {
@@ -138,7 +190,7 @@ export default function App() {
         .slice(-MAX_HISTORY)
         .map(({ role, content }) => ({ role, content: content.slice(0, MAX_LENGTH) }))
       const { reply, sources, mode, tool_calls } = await streamChat(
-        history,
+        { messages: history, model },
         (event) => updateAnswer((answer) => applyEvent(answer, event)),
         controller.signal,
       )
@@ -154,7 +206,7 @@ export default function App() {
       updateAnswer(() => answer)
       return answer
     } catch (e) {
-      // A new conversation aborted this one: its messages are already gone.
+      // Another conversation aborted this one: its messages are already gone.
       if (!controller.signal.aborted) setMessages(messages) // drop the unanswered question
       throw e
     } finally {
@@ -172,7 +224,7 @@ export default function App() {
     try {
       await ask(content)
     } catch (e) {
-      if (e.name === 'AbortError') return // the user started a new conversation
+      if (e.name === 'AbortError') return // the user left this conversation
       setInput(content) // put it back for a retry
       setError('Impossible de joindre le serveur. Vérifiez que le backend tourne.')
     }
@@ -185,7 +237,7 @@ export default function App() {
     }
     const message = messages[index]
     setSpeakingIndex(index)
-    const voice = await speaker.say(message.content, speechLang(message.language))
+    const voice = await speaker.say(speechText(message.content), speechLang(message.language))
     if (voice === 'none') setError('Lecture audio impossible dans ce navigateur.')
     setSpeakingIndex((current) => (current === index ? null : current))
   }
@@ -193,16 +245,51 @@ export default function App() {
   function openVoice() {
     speaker.stop()
     speaker.unlock() // inside the click, so the answer can play later
+    setError(null)
+    setVoiceFrom(messages.length)
     setVoiceOpen(true)
   }
 
-  function reset() {
+  /** Leaves the current conversation: stops its audio and the answer being written. */
+  function leave() {
     speaker.stop()
     streamRef.current?.abort()
-    newConversation()
-    setMessages([])
     setInput('')
     setError(null)
+    if (!window.matchMedia(WIDE_SCREEN).matches) setSidebarOpen(false)
+  }
+
+  function startNew() {
+    leave()
+    setConversationId(newConversation())
+    setMessages([])
+    window.scrollTo({ top: 0 })
+  }
+
+  /** Removes one conversation from the history. The one on screen closes too, or it would be saved again. */
+  function deleteConversation(id) {
+    const next = conversations.filter((c) => c.id !== id)
+    setConversations(next)
+    saveConversations(next)
+    if (id === conversationId) startNew()
+  }
+
+  function openConversation(id) {
+    const conversation = conversations.find((c) => c.id === id)
+    if (!conversation || id === conversationId) return
+    leave()
+    resumeConversation(id)
+    setConversationId(id)
+    setMessages(conversation.messages)
+  }
+
+  // The latest question asked in this voice session, and its answer.
+  let voiceTurn = null
+  for (let i = messages.length - 1; i >= voiceFrom; i--) {
+    if (messages[i].role === 'user') {
+      voiceTurn = { question: messages[i], answer: messages[i + 1] }
+      break
+    }
   }
 
   const empty = messages.length === 0
@@ -217,390 +304,142 @@ export default function App() {
       speaker={speaker}
       busy={loading}
       voiceAvailable={voiceAvailable}
-      autoFocus
+      rows={empty ? 2 : 1}
+      placeholder={empty ? 'Posez votre question sur une démarche, une parcelle, un permis…' : 'Répondre à Helvox…'}
+      modelPicker={<ModelPicker health={health} models={models} value={model} onChange={chooseModel} />}
     />
   )
 
+  const errorBox = error && (
+    <p className="error" role="alert">
+      {error}
+    </p>
+  )
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <picture className="logo">
-            <source srcSet={logoDark} media="(prefers-color-scheme: dark)" />
-            <img src={logoLight} alt="Helvox" />
-          </picture>
-          <span className="tagline">Lausanne · construire sur sa parcelle</span>
-        </div>
-        <div className="topbar-right">
-          <span
-            className={`status ${health?.llm_configured ? 'ok' : health === undefined ? '' : 'down'}`}
-            title="Modèle de langage"
-          >
-            {statusLabel(health)}
-          </span>
-          {!empty && (
-            <button type="button" className="ghost-btn" onClick={reset}>
-              <Icon name="plus" size={16} /> Nouvelle question
-            </button>
-          )}
-        </div>
-      </header>
+    <div className={`app ${empty ? 'is-empty' : ''}`}>
+      <Sidebar
+        open={sidebarOpen}
+        onToggle={() => setSidebarOpen((o) => !o)}
+        conversations={conversations}
+        activeId={empty ? null : conversationId}
+        onSelect={openConversation}
+        onNew={startNew}
+        onDelete={deleteConversation}
+      />
 
-      {empty ? (
-        <main className="welcome">
-          <h1>
-            Bonjour.
-            <br />
-            <span>Que souhaitez-vous construire&nbsp;?</span>
-          </h1>
-          <p className="lede">
-            Écrivez ou parlez, en français, auf Deutsch ou in italiano. Helvox consulte le cadastre,
-            les restrictions de droit public et le règlement communal, puis cite chaque source.
-          </p>
-
-          {composer}
-
-          <div className="suggestions">
-            {SUGGESTIONS.map((s) => (
-              <button key={s.text} type="button" className="suggestion" onClick={() => sendTyped(s.text)}>
-                <span className="suggestion-label">
-                  <Icon name={s.icon} size={16} /> {s.label}
-                </span>
-                <span className="suggestion-text">{s.text}</span>
-              </button>
-            ))}
-          </div>
-
-          <ul className="trust">
-            <li>
-              <b>Apertus</b> modèle suisse ouvert
-            </li>
-            <li>
-              <b>Données officielles</b> geo.admin, RDPPF, PGA
-            </li>
-            <li>
-              <b>Sources citées</b> à chaque réponse
-            </li>
-          </ul>
-        </main>
-      ) : (
-        <>
-          <main className="thread">
-            {messages.map((message, i) =>
-              message.role === 'user' ? (
-                <div key={i} className="msg user">
-                  {message.via === 'voice' && (
-                    <span className="via">
-                      <Icon name="mic" size={13} /> Question vocale
-                    </span>
-                  )}
-                  <p>{message.content}</p>
+      <div className="page">
+        {empty ? (
+          <>
+            <main className="home">
+              <div className="home-inner">
+                <div className="home-brand">
+                  <h1 className="home-logo">
+                    <Logo />
+                  </h1>
+                  <p className="home-lede">Comment puis-je vous aider&nbsp;?</p>
                 </div>
-              ) : (
-                <Answer
-                  key={i}
-                  message={message}
-                  speaking={speakingIndex === i}
-                  onReadAloud={voiceAvailable ? () => readAloud(i) : null}
-                />
-              ),
-            )}
-            <div ref={bottomRef} />
-          </main>
-
-          <div className="dock">
-            {error && <p className="error">{error}</p>}
-            {composer}
-          </div>
-        </>
-      )}
-
-      {empty && error && <p className="error center">{error}</p>}
-
-      <footer>
-        Informations indicatives, sans valeur juridique. Autorité compétente : Commune de Lausanne,
-        service des permis de construire.
-      </footer>
+                <Topics onAsk={sendTyped} />
+                {errorBox}
+                {composer}
+              </div>
+            </main>
+            <footer className="home-footer">
+              Réponses fondées sur les données publiques officielles, sources citées. Informations
+              indicatives, sans valeur juridique.
+            </footer>
+          </>
+        ) : (
+          <>
+            <header className="chat-header">
+              <button
+                type="button"
+                className="logo-btn"
+                onClick={startNew}
+                aria-label="Nouvelle conversation"
+                title="Nouvelle conversation"
+              >
+                <Logo className="chat-logo" />
+              </button>
+            </header>
+            <main className="chat">
+              <div className="thread">
+                {messages.map((message, i) =>
+                  message.role === 'user' ? (
+                    <div key={i} className="msg user">
+                      {message.via === 'voice' && (
+                        <span className="via">
+                          <Icon name="mic" size={13} /> Question vocale
+                        </span>
+                      )}
+                      <p>{message.content}</p>
+                    </div>
+                  ) : (
+                    <Answer
+                      key={i}
+                      message={message}
+                      speaking={speakingIndex === i}
+                      onReadAloud={voiceAvailable && !voiceOpen ? () => readAloud(i) : null}
+                    />
+                  ),
+                )}
+              </div>
+            </main>
+            <div className="dock">
+              {errorBox}
+              {composer}
+              <p className="dock-note">Helvox peut se tromper : vérifiez auprès de la commune avant toute décision.</p>
+            </div>
+          </>
+        )}
+      </div>
 
       {voiceOpen && (
         <VoiceMode
           ask={(text, language) => ask(text, { via: 'voice', language })}
           speaker={speaker}
+          writing={Boolean(loading && messages.at(-1)?.content)}
           onClose={() => setVoiceOpen(false)}
+          turn={voiceTurn}
+          modelName={modelLabel(model)}
         />
       )}
     </div>
   )
 }
 
-function Answer({ message, speaking, onReadAloud }) {
-  const [copied, setCopied] = useState(false)
-  const tools = message.toolCalls ?? []
-
-  async function copy() {
-    await navigator.clipboard.writeText(message.content)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
-
-  const streaming = Boolean(message.streaming)
+/** Topic pills; the open topic lists its example questions. */
+function Topics({ onAsk }) {
+  const [open, setOpen] = useState(TOPICS[0].id)
+  const topic = TOPICS.find((t) => t.id === open)
 
   return (
-    <div
-      className={`msg assistant ${message.mode === 'fallback' ? 'fallback' : ''} ${streaming ? 'streaming' : ''}`}
-      aria-busy={streaming}
-    >
-      <FlagMark className="avatar" />
-      <div className="answer">
-        {tools.length > 0 && (
-          // Open while Helvox works, folded once the answer starts.
-          <details className="trace" open={(streaming && !message.content) || undefined}>
-            <summary>
-              <Icon name="tool" size={14} />{' '}
-              {streaming
-                ? 'Helvox consulte les sources officielles'
-                : `${tools.length} étape${tools.length > 1 ? 's' : ''} de recherche`}
-            </summary>
-            <ol>
-              {tools.map((call, i) => {
-                const { label, detail } = describeCall(call.name, call.arguments)
-                const state = call.running ? 'running' : call.ok ? 'done' : 'failed'
-                return (
-                  <li key={i} className={state} title={`${call.name} ${call.arguments}`}>
-                    <span className="step-mark" aria-hidden="true">
-                      {state === 'done' && <Icon name="check" size={13} />}
-                      {state === 'failed' && <Icon name="close" size={13} />}
-                    </span>
-                    <span className="step-label">
-                      {label}
-                      {detail && <span className="step-detail"> · {detail}</span>}
-                      {state === 'running' && <span className="dots" />}
-                      {state === 'failed' && <span className="step-detail"> (indisponible)</span>}
-                    </span>
-                  </li>
-                )
-              })}
-            </ol>
-          </details>
-        )}
-
-        {message.content ? (
-          <p className="answer-text">
-            <Linkified text={message.content} />
-            {streaming && <span className="caret" aria-hidden="true" />}
-          </p>
-        ) : (
-          streaming &&
-          !tools.some((call) => call.running) && (
-            <p className="answer-thinking" aria-live="polite">
-              {idleLabel(tools)}
-              <span className="dots" />
-            </p>
-          )
-        )}
-
-        {message.sources?.length > 0 && (
-          <div className="sources">
-            {message.sources.map((source) => (
-              <a key={source.url} href={source.url} target="_blank" rel="noreferrer" className="source">
-                <Icon name="link" size={13} /> {source.label}
-              </a>
-            ))}
-          </div>
-        )}
-
-        {!streaming && (
-          <div className="actions">
-            {onReadAloud && (
-              <button
-                type="button"
-                className={`icon-btn small ${speaking ? 'active' : ''}`}
-                onClick={onReadAloud}
-                aria-label={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
-                title={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
-              >
-                <Icon name={speaking ? 'stop' : 'speaker'} size={16} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon-btn small"
-              onClick={copy}
-              aria-label="Copier"
-              title="Copier"
-            >
-              <Icon name={copied ? 'check' : 'copy'} size={16} />
-            </button>
-          </div>
-        )}
+    <div className="topics">
+      <div className="topic-pills">
+        {TOPICS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className="topic-pill"
+            aria-pressed={t.id === open}
+            onClick={() => setOpen(t.id === open ? null : t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
-    </div>
-  )
-}
-
-/** Text box with dictation (mic) and, when empty, the button that opens voice mode. */
-function Composer({ value, onChange, onSubmit, onVoice, onError, speaker, busy, voiceAvailable, autoFocus }) {
-  const [dictation, setDictation] = useState(null) // null | 'recording' | 'transcribing'
-  const textRef = useRef(null)
-  const meterRef = useRef(null)
-  const recordingRef = useRef(null)
-
-  // Grow with the text, up to the CSS max-height.
-  useEffect(() => {
-    const el = textRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${el.scrollHeight}px`
-  }, [value])
-
-  useEffect(() => () => recordingRef.current?.cancel(), [])
-
-  async function startDictation() {
-    const ctx = speaker.unlock() // still inside the click
-    let mic
-    try {
-      mic = await Mic.open(ctx)
-    } catch {
-      onError('Le micro n’est pas accessible. Autorisez-le dans le navigateur.')
-      return
-    }
-    const recording = mic.record()
-    let frame
-    const tick = () => {
-      frame = requestAnimationFrame(tick)
-      meterRef.current?.style.setProperty('--level', Math.min(mic.level() * 9, 1).toFixed(3))
-    }
-    tick()
-    const cleanup = () => {
-      cancelAnimationFrame(frame)
-      mic.close()
-    }
-    recordingRef.current = {
-      stop: async () => {
-        const blob = await recording.stop()
-        cleanup()
-        return blob
-      },
-      cancel: () => {
-        recording.cancel()
-        cleanup()
-      },
-    }
-    setDictation('recording')
-  }
-
-  async function stopDictation() {
-    const recording = recordingRef.current
-    recordingRef.current = null
-    if (!recording) return
-    setDictation('transcribing')
-    try {
-      const { text } = await transcribe(await recording.stop())
-      if (text) onChange(value ? `${value.trimEnd()} ${text}` : text)
-    } catch {
-      onError('La transcription a échoué. Réessayez ou écrivez votre question.')
-    } finally {
-      setDictation(null)
-      textRef.current?.focus()
-    }
-  }
-
-  function cancelDictation() {
-    recordingRef.current?.cancel()
-    recordingRef.current = null
-    setDictation(null)
-  }
-
-  function handleKeyDown(event) {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      onSubmit()
-    }
-    if (event.key === 'Escape' && dictation === 'recording') cancelDictation()
-  }
-
-  const hasText = value.trim().length > 0
-
-  return (
-    <form
-      className={`composer ${dictation ? 'dictating' : ''}`}
-      onSubmit={(e) => {
-        e.preventDefault()
-        onSubmit()
-      }}
-    >
-      <span className="composer-figure" aria-hidden="true" />
-      {dictation === 'recording' ? (
-        <div className="dictation" ref={meterRef}>
-          <span className="rec-dot" />
-          <span className="meter">
-            {Array.from({ length: 24 }, (_, i) => (
-              <i key={i} style={{ '--i': i }} />
-            ))}
-          </span>
-          <span className="dictation-label">Je vous écoute… cliquez sur ✓ pour terminer</span>
-        </div>
-      ) : (
-        <textarea
-          ref={textRef}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={dictation === 'transcribing' ? 'Transcription…' : 'Votre question, avec l’adresse de la parcelle…'}
-          aria-label="Votre question"
-          maxLength={MAX_LENGTH}
-          rows={1}
-          autoFocus={autoFocus}
-          disabled={dictation === 'transcribing'}
-        />
+      {topic && (
+        <ul className="topic-questions" aria-label={`Exemples · ${topic.label}`}>
+          {topic.questions.map((q) => (
+            <li key={q}>
+              <button type="button" className="topic-question" onClick={() => onAsk(q)}>
+                <Icon name="arrowUpRight" size={16} />
+                {q}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
-
-      <div className="composer-bar">
-        <span className="composer-hint">FR · DE · IT · Entrée pour envoyer</span>
-        <div className="composer-buttons">
-          {dictation === 'recording' ? (
-            <>
-              <button type="button" className="icon-btn" onClick={cancelDictation} aria-label="Annuler la dictée" title="Annuler">
-                <Icon name="close" size={18} />
-              </button>
-              <button type="button" className="send-btn" onClick={stopDictation} aria-label="Terminer la dictée" title="Terminer">
-                <Icon name="check" size={18} />
-              </button>
-            </>
-          ) : (
-            <>
-              {voiceAvailable && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={startDictation}
-                  disabled={dictation === 'transcribing'}
-                  aria-label="Dicter"
-                  title="Dicter votre question"
-                >
-                  <Icon name="mic" size={18} />
-                </button>
-              )}
-              {hasText || !voiceAvailable ? (
-                <button type="submit" className="send-btn" disabled={busy || !hasText} aria-label="Envoyer" title="Envoyer">
-                  <Icon name="send" size={18} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="send-btn voice-btn"
-                  onClick={onVoice}
-                  disabled={busy || dictation === 'transcribing'}
-                  aria-label="Mode vocal"
-                  title="Conversation vocale"
-                >
-                  <Icon name="wave" size={18} />
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </form>
+    </div>
   )
 }
