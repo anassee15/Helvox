@@ -15,6 +15,9 @@ class ChatRequest(BaseModel):
     messages: list[Message] = Field(min_length=1, max_length=40)
     # Random id made by the web app for one conversation: groups its turns in Langfuse.
     conversation_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]+$")
+    # Random id made by the web app for one question and its answer: the ElevenLabs calls
+    # sent with the same id (X-Turn-Id header) join this turn's Langfuse trace.
+    turn_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]+$")
     # One of HealthResponse.llm_models; None uses the default model.
     model: str | None = Field(default=None, max_length=128)
 

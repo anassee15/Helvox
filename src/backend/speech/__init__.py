@@ -15,7 +15,7 @@ from typing import Protocol
 
 from langfuse import propagate_attributes
 
-from backend import tracing
+from backend import pricing, tracing
 
 
 class SpeechUnavailable(Exception):
@@ -26,6 +26,7 @@ class SpeechUnavailable(Exception):
 class Transcript:
     text: str
     language: str | None = None  # ISO 639-3 code as given by the provider, e.g. "fra"
+    audio_seconds: float | None = None  # length of the audio, what STT is billed on
 
 
 class STT(Protocol):
@@ -87,47 +88,79 @@ def speakable(text: str) -> str:
     return text[:MAX_SPOKEN_CHARS]
 
 
-# Traced entry points used by the API. Each call is its own Langfuse trace, in the
-# same session as the chat turns of the conversation. The audio itself is never
-# sent to Langfuse: only its size, the transcript and the spoken text (both masked
-# with LANGFUSE_CAPTURE_CONTENT=false).
+# Traced entry points used by the API. A call made for a chat turn (turn_id given) goes
+# under the turn's "ElevenLabs" span, in the trace of the message (see tracing.py);
+# without one it gets its own trace. Either way it joins the conversation's Langfuse session. The audio itself is
+# never sent to Langfuse: only its size and length, the transcript and the spoken text
+# (both masked with LANGFUSE_CAPTURE_CONTENT=false).
 
 
-async def transcribe(audio: bytes, mime_type: str, conversation_id: str | None = None) -> Transcript:
+def _trace_attributes(conversation_id: str | None, turn_id: str | None, own_trace_name: str, kind: str):
+    return propagate_attributes(
+        # Same name as the agent's trace, so the turn's trace keeps its name.
+        trace_name=tracing.TURN_TRACE_NAME if turn_id else own_trace_name,
+        session_id=conversation_id,
+        tags=["speech", kind],
+    )
+
+
+async def transcribe(
+    audio: bytes, mime_type: str, conversation_id: str | None = None, turn_id: str | None = None
+) -> Transcript:
     engine = stt()
-    with tracing.langfuse().start_as_current_observation(
-        name=f"{engine.provider} STT",
-        as_type="generation",
-        model=engine.stt_model,
-        input={"audio_bytes": len(audio), "mime_type": mime_type},
-        metadata={"provider": engine.provider},
-    ) as generation, propagate_attributes(
-        trace_name="Helvox speech-to-text", session_id=conversation_id, tags=["speech", "stt"]
+    with (
+        _trace_attributes(conversation_id, turn_id, "Helvox speech-to-text", "stt"),
+        tracing.turn_speech(turn_id, engine.provider),
+        tracing.langfuse().start_as_current_observation(
+            name=f"{engine.provider} STT",
+            as_type="generation",
+            model=engine.stt_model,
+            input={"audio_bytes": len(audio), "mime_type": mime_type},
+            metadata={"provider": engine.provider},
+        ) as generation,
     ):
         try:
             result = await asyncio.to_thread(engine.transcribe, audio, mime_type)
         except SpeechUnavailable as e:
             generation.update(level="ERROR", status_message=str(e))
             raise
-        generation.update(output=result.text, metadata={"language": result.language})
+        usage = {}
+        if result.audio_seconds is not None:
+            usage = {
+                # Seconds of audio, rounded: Langfuse usage counts are integers. The cost uses the exact length.
+                "usage_details": {"input": round(result.audio_seconds)},
+                "cost_details": pricing.stt_cost_details(engine.stt_model, result.audio_seconds),
+            }
+        generation.update(
+            output=result.text,
+            metadata={"language": result.language, "audio_seconds": result.audio_seconds},
+            **usage,
+        )
     return result
 
 
-async def speak(text: str, conversation_id: str | None = None) -> bytes:
+async def speak(text: str, conversation_id: str | None = None, turn_id: str | None = None) -> bytes:
     engine = tts()
-    with tracing.langfuse().start_as_current_observation(
-        name=f"{engine.provider} TTS",
-        as_type="generation",
-        model=engine.tts_model,
-        input=text,
-        metadata={"provider": engine.provider, "characters": len(text)},
-    ) as generation, propagate_attributes(
-        trace_name="Helvox text-to-speech", session_id=conversation_id, tags=["speech", "tts"]
+    with (
+        _trace_attributes(conversation_id, turn_id, "Helvox text-to-speech", "tts"),
+        tracing.turn_speech(turn_id, engine.provider),
+        tracing.langfuse().start_as_current_observation(
+            name=f"{engine.provider} TTS",
+            as_type="generation",
+            model=engine.tts_model,
+            input=text,
+            metadata={"provider": engine.provider, "characters": len(text)},
+        ) as generation,
     ):
         try:
             audio = await asyncio.to_thread(engine.speak, text)
         except SpeechUnavailable as e:
             generation.update(level="ERROR", status_message=str(e))
             raise
-        generation.update(output={"audio_bytes": len(audio), "format": "mp3"})
+        generation.update(
+            output={"audio_bytes": len(audio), "format": "mp3"},
+            # Characters of the text sent: what TTS is billed on.
+            usage_details={"input": len(text)},
+            cost_details=pricing.tts_cost_details(engine.tts_model, len(text)),
+        )
     return audio

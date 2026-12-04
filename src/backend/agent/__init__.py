@@ -13,6 +13,10 @@ Each request is one Langfuse trace that mirrors what the system does:
     ├── Step 2 · …  (+ guardrail when a tool call is recovered from text or retried)
     └── Step N · answer (chain): Apertus (generation), Answer check (guardrail)
 
+A spoken turn adds its ElevenLabs calls to the same trace, under an
+"ElevenLabs" span of "Helvox": "ElevenLabs STT" for the question and one
+"ElevenLabs TTS" per piece of the answer (see tracing.py).
+
 Every LLM call is streamed. `emit` gets the events the web app shows live:
     {"type": "tool_start", "name", "arguments"}   a tool call starts
     {"type": "tool_end", "name", "arguments", "ok"}
@@ -73,16 +77,20 @@ def _ignore(_: dict) -> None:
 
 
 async def answer(
-    messages: list[Message], conversation_id: str | None = None, emit: Emit = _ignore
+    messages: list[Message],
+    conversation_id: str | None = None,
+    emit: Emit = _ignore,
+    turn_id: str | None = None,
 ) -> ChatResponse:
     langfuse = tracing.langfuse()
-    with langfuse.start_as_current_observation(
+    # The root of the turn's trace, which the ElevenLabs calls of the turn join.
+    with tracing.turn_root(turn_id), langfuse.start_as_current_observation(
         name="Helvox",
         as_type="agent",
         input=[m.model_dump() for m in messages],
         metadata={"model": llm.model_name()},
     ) as root, propagate_attributes(
-        trace_name="Helvox chat",
+        trace_name=tracing.TURN_TRACE_NAME,
         session_id=conversation_id,  # groups the turns of one conversation in Langfuse Sessions
         tags=["skilder" if skilder.is_configured() else "no-tools"],
     ):

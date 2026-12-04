@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import Answer from './Answer.jsx'
-import { currentConversation, getHealth, newConversation, resumeConversation, streamChat } from './api.js'
+import {
+  currentConversation,
+  getHealth,
+  newConversation,
+  newTurn,
+  resumeConversation,
+  streamChat,
+} from './api.js'
 import { Speaker, micSupported, speechLang } from './audio.js'
 import { Logo } from './brand.jsx'
 import { Composer, MAX_LENGTH, ModelPicker, modelLabel } from './Composer.jsx'
@@ -121,6 +128,7 @@ export default function App() {
   const [conversationId, setConversationId] = useState(currentConversation)
   const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia(WIDE_SCREEN).matches)
   const streamRef = useRef(null) // aborts the answer being streamed
+  const draftTurn = useRef(newTurn()) // turn id of the message being written (dictation included)
 
   useEffect(() => {
     getHealth()
@@ -163,10 +171,13 @@ export default function App() {
     stored.set(MODEL_KEY, id)
   }
 
-  /** Sends a question; resolves with the assistant message, or throws. */
-  async function ask(text, { via = 'text', language } = {}) {
+  /**
+   * Sends a question; resolves with the assistant message, or throws. `turnId` (from
+   * newTurn) is the one its dictation or voice transcription already used, if any.
+   */
+  async function ask(text, { via = 'text', language, turnId = newTurn() } = {}) {
     const content = text.trim()
-    const userMessage = { role: 'user', content, via }
+    const userMessage = { role: 'user', content, via, turnId }
     const next = [...messages, userMessage]
     const index = next.length
     const draft = {
@@ -175,6 +186,7 @@ export default function App() {
       toolCalls: [],
       streaming: true,
       language: language ?? guessLanguage(content),
+      turnId, // "read aloud" adds its TTS calls to this turn's trace
     }
     const updateAnswer = (change) =>
       setMessages((current) => current.map((m, i) => (i === index ? change(m) : m)))
@@ -190,7 +202,7 @@ export default function App() {
         .slice(-MAX_HISTORY)
         .map(({ role, content }) => ({ role, content: content.slice(0, MAX_LENGTH) }))
       const { reply, sources, mode, tool_calls } = await streamChat(
-        { messages: history, model },
+        { messages: history, model, turnId },
         (event) => updateAnswer((answer) => applyEvent(answer, event)),
         controller.signal,
       )
@@ -202,6 +214,7 @@ export default function App() {
         mode,
         toolCalls: tool_calls,
         language: draft.language,
+        turnId,
       }
       updateAnswer(() => answer)
       return answer
@@ -221,10 +234,14 @@ export default function App() {
     const content = text.trim()
     if (!content || loading) return
     setInput('')
+    // The turn of the text being written: a dictation into it already used this id.
+    const turnId = draftTurn.current
+    draftTurn.current = newTurn()
     try {
-      await ask(content)
+      await ask(content, { turnId })
     } catch (e) {
       if (e.name === 'AbortError') return // the user left this conversation
+      draftTurn.current = turnId
       setInput(content) // put it back for a retry
       setError('Impossible de joindre le serveur. Vérifiez que le backend tourne.')
     }
@@ -237,7 +254,7 @@ export default function App() {
     }
     const message = messages[index]
     setSpeakingIndex(index)
-    const voice = await speaker.say(speechText(message.content), speechLang(message.language))
+    const voice = await speaker.say(speechText(message.content), speechLang(message.language), message.turnId)
     if (voice === 'none') setError('Lecture audio impossible dans ce navigateur.')
     setSpeakingIndex((current) => (current === index ? null : current))
   }
@@ -301,6 +318,7 @@ export default function App() {
       onSubmit={() => sendTyped(input)}
       onVoice={openVoice}
       onError={setError}
+      draftTurn={() => draftTurn.current}
       speaker={speaker}
       busy={loading}
       voiceAvailable={voiceAvailable}
@@ -396,7 +414,7 @@ export default function App() {
 
       {voiceOpen && (
         <VoiceMode
-          ask={(text, language) => ask(text, { via: 'voice', language })}
+          ask={(text, language, turnId) => ask(text, { via: 'voice', language, turnId })}
           speaker={speaker}
           writing={Boolean(loading && messages.at(-1)?.content)}
           onClose={() => setVoiceOpen(false)}

@@ -39,7 +39,9 @@ async def lifespan(_: FastAPI):
     tracing.shutdown()
 
 
-app = FastAPI(title="Helvox API", version="0.1.0", lifespan=lifespan)
+# No FastAPI request spans: they would go through the OpenTelemetry provider Langfuse
+# registers, and the agent would become the child of a span that Langfuse never receives.
+app = FastAPI(title="Helvox API", version="0.1.0", lifespan=lifespan, telemetry={"tracing": False})
 
 
 @app.get("/health")
@@ -66,7 +68,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
     _check_model(request)
     try:
         with llm.use_model(request.model):
-            return await agent.answer(request.messages, request.conversation_id)
+            return await agent.answer(request.messages, request.conversation_id, turn_id=request.turn_id)
     except llm.LLMUnavailable as e:
         logger.warning("LLM unavailable: %s", e)
         return ChatResponse(reply=FALLBACK_REPLY, mode="fallback")
@@ -84,7 +86,9 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
     async def run() -> None:
         try:
             with llm.use_model(request.model):  # set inside the task: its context is its own
-                response = await agent.answer(request.messages, request.conversation_id, events.put_nowait)
+                response = await agent.answer(
+                    request.messages, request.conversation_id, events.put_nowait, request.turn_id
+                )
             events.put_nowait({"type": "done", **response.model_dump()})
         except llm.LLMUnavailable as e:
             logger.warning("LLM unavailable: %s", e)
@@ -117,12 +121,14 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 # Same id as ChatRequest.conversation_id: puts the speech calls in the chat's Langfuse session.
 CONVERSATION_HEADER = "x-conversation-id"
-_CONVERSATION_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+# Same id as ChatRequest.turn_id: puts the speech calls in the trace of their message.
+TURN_HEADER = "x-turn-id"
+_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 
-def _conversation_id(request: Request) -> str | None:
-    value = request.headers.get(CONVERSATION_HEADER, "")
-    return value if _CONVERSATION_ID.match(value) else None
+def _id_header(request: Request, header: str) -> str | None:
+    value = request.headers.get(header, "")
+    return value if _ID.match(value) else None
 
 
 # Raw audio body (the browser's MediaRecorder blob), so no multipart parsing is needed.
@@ -135,7 +141,9 @@ async def stt(request: Request) -> TranscriptResponse:
         raise HTTPException(413, "audio too long")
     mime_type = request.headers.get("content-type", "audio/webm").split(";")[0]
     try:
-        result = await speech.transcribe(audio, mime_type, _conversation_id(request))
+        result = await speech.transcribe(
+            audio, mime_type, _id_header(request, CONVERSATION_HEADER), _id_header(request, TURN_HEADER)
+        )
     except speech.SpeechUnavailable as e:
         logger.warning("STT unavailable: %s", e)
         raise HTTPException(503, "speech-to-text unavailable") from e
@@ -148,7 +156,9 @@ async def tts(body: SpeakRequest, request: Request) -> Response:
     if not text:
         raise HTTPException(400, "nothing to say")
     try:
-        audio = await speech.speak(text, _conversation_id(request))
+        audio = await speech.speak(
+            text, _id_header(request, CONVERSATION_HEADER), _id_header(request, TURN_HEADER)
+        )
     except speech.SpeechUnavailable as e:
         logger.warning("TTS unavailable: %s", e)
         raise HTTPException(503, "text-to-speech unavailable") from e

@@ -94,7 +94,7 @@ make dev                # API on :8000, web app on http://localhost:5173
 | `SKILDER_MCP_URL`, `SKILDER_API_KEY` | Optional: tools from our [Skilder](https://docs.skilder.ai) workspace over MCP. Without them, or if Skilder can't be reached, the agent answers without tools. Check with `PYTHONPATH=src uv run python scripts/test_skilder.py` |
 | `SKILDER_ROLE`, `SKILDER_SKILLS` | Optional: the role and skills (separated by `;`) learned for each request. Default: `Land Development Feasibility` with `Swiss parcel and cadastre lookup;Lausanne RPGA` |
 | `SKILDER_ALLOW_WRITE` | `true` also gives the agent the skills' write tools. Off by default |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Optional: tracing with Langfuse (cloud or self-hosted). Chat, Apertus calls and ElevenLabs STT/TTS of one conversation share a session (the audio itself is not sent) |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Optional: tracing with Langfuse (cloud or self-hosted). Each message is one trace: the agent, its Apertus calls and the ElevenLabs STT/TTS of that question and answer, with tokens, characters, audio length and cost in USD (prices in `src/backend/pricing.py`). The traces of one conversation share a session. The audio itself is not sent |
 | `LANGFUSE_CAPTURE_CONTENT` | Message text is included in traces, so use test data. Set to `false` to mask it |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | Optional: speech for dictation, voice mode and "read aloud" (`/stt`, `/tts`). Without it the voice buttons are hidden and text chat works as usual |
 

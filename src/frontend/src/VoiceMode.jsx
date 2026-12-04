@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Answer from './Answer.jsx'
-import { transcribe } from './api.js'
+import { newTurn, transcribe } from './api.js'
 import { Mic, speechLang } from './audio.js'
 import { Logo, Mark } from './brand.jsx'
 import { Icon } from './icons.jsx'
@@ -48,7 +48,7 @@ const TAP_ACTIONS = {
 
 /**
  * Live voice conversation, full screen: listen -> transcribe -> ask the agent -> speak
- * -> listen. `ask(text, language)` adds the turn to the chat and resolves with the
+ * -> listen. `ask(text, language, turnId)` adds the turn to the chat and resolves with the
  * assistant message. `turn` is the latest spoken { question, answer }, shown as it
  * streams. `writing` is true once the answer text has started to stream.
  */
@@ -129,7 +129,9 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
       try {
         const blob = await recording.stop()
         s.releaseMic()
-        const { text, language } = await transcribe(blob)
+        // One id for the transcription, the answer and its speech: one Langfuse trace.
+        const turnId = newTurn()
+        const { text, language } = await transcribe(blob, { turnId })
         if (s.closed || s.phase !== 'transcribing') return // muted meanwhile
         if (!text?.trim()) return s.listen()
         s.language = language ?? s.language
@@ -139,13 +141,13 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
         // answer as it is written (the effect on `turn` below feeds s.speech).
         Object.assign(s, {
           question: text.trim(),
-          speech: speaker.begin(speechLang(s.language)),
+          speech: speaker.begin(speechLang(s.language), turnId),
           spoken: new SpokenAnswer(s.language),
           stepsSeen: 0,
           lastStep: null,
         })
         s.speech.add(acknowledgement(s.language), { cache: true })
-        const answer = await askRef.current(s.question, s.language)
+        const answer = await askRef.current(s.question, s.language, turnId)
         if (s.closed || s.phase !== 'thinking') return // muted meanwhile: show the answer, don't speak
         go('speaking')
         s.spoken.end(answer.content).forEach((part) => s.speech.add(part))

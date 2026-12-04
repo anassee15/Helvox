@@ -28,6 +28,7 @@ export function Composer({
   onSubmit,
   onVoice,
   onError,
+  draftTurn, // () => the turn id of the message being written (see api.newTurn)
   speaker,
   busy,
   voiceAvailable,
@@ -90,7 +91,7 @@ export function Composer({
     if (!recording) return
     setDictation('transcribing')
     try {
-      const { text } = await transcribe(await recording.stop())
+      const { text } = await transcribe(await recording.stop(), { turnId: draftTurn() })
       if (text) onChange(value ? `${value.trimEnd()} ${text}` : text)
     } catch {
       onError('La transcription a échoué. Réessayez ou écrivez votre question.')

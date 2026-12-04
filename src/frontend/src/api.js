@@ -25,10 +25,23 @@ export function currentConversation() {
   return conversationId
 }
 
-async function request(path, options = {}, timeoutMs = 5_000) {
+/**
+ * A new id for one question and its answer. Sent with the speech-to-text of the
+ * question, the chat request and the text-to-speech of the answer, it puts the
+ * ElevenLabs calls in the Langfuse trace of that message.
+ */
+export function newTurn() {
+  return crypto.randomUUID()
+}
+
+async function request(path, { turnId, ...options } = {}, timeoutMs = 5_000) {
   const response = await fetch(`/api${path}`, {
     ...options,
-    headers: { ...options.headers, 'X-Conversation-Id': conversationId },
+    headers: {
+      ...options.headers,
+      'X-Conversation-Id': conversationId,
+      ...(turnId && { 'X-Turn-Id': turnId }),
+    },
     signal: AbortSignal.any(
       [AbortSignal.timeout(timeoutMs), options.signal].filter(Boolean),
     ),
@@ -44,10 +57,11 @@ export async function getHealth() {
 /**
  * Asks the agent and reads its answer as it streams (Server-Sent Events).
  * onEvent gets each event: tool_start, tool_end, delta, reset (see backend agent).
- * `model` is one of /health's llm_models (undefined: the server's default).
+ * `model` is one of /health's llm_models (undefined: the server's default),
+ * `turnId` the turn's id from newTurn().
  * Resolves with the final { reply, sources, mode, tool_calls }.
  */
-export async function streamChat({ messages, model }, onEvent, signal) {
+export async function streamChat({ messages, model, turnId }, onEvent, signal) {
   const idle = new AbortController()
   let timer
   const touch = () => {
@@ -64,7 +78,7 @@ export async function streamChat({ messages, model }, onEvent, signal) {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages, model, conversation_id: conversationId }),
+        body: JSON.stringify({ messages, model, conversation_id: conversationId, turn_id: turnId }),
         signal: AbortSignal.any([idle.signal, signal].filter(Boolean)),
       },
       CHAT_TIMEOUT_MS,
@@ -96,8 +110,8 @@ export async function streamChat({ messages, model }, onEvent, signal) {
   }
 }
 
-/** Audio blob from MediaRecorder -> { text, language }. */
-export async function transcribe(blob, signal) {
+/** Audio blob from MediaRecorder -> { text, language }. `turnId`: see newTurn(). */
+export async function transcribe(blob, { signal, turnId } = {}) {
   const response = await request(
     '/stt',
     {
@@ -105,14 +119,15 @@ export async function transcribe(blob, signal) {
       headers: { 'Content-Type': blob.type || 'audio/webm' },
       body: blob,
       signal,
+      turnId,
     },
     SPEECH_TIMEOUT_MS,
   )
   return response.json()
 }
 
-/** Text -> MP3 blob. */
-export async function synthesize(text, signal) {
+/** Text -> MP3 blob. `turnId`: the turn of the answer being said, see newTurn(). */
+export async function synthesize(text, { signal, turnId } = {}) {
   const response = await request(
     '/tts',
     {
@@ -120,6 +135,7 @@ export async function synthesize(text, signal) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: text.slice(0, 8000) }),
       signal,
+      turnId,
     },
     SPEECH_TIMEOUT_MS,
   )

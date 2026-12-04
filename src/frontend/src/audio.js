@@ -154,8 +154,8 @@ export class Speaker {
   }
 
   /** Speaks a whole text. Resolves like `begin().end()`. */
-  say(text, lang) {
-    const speech = this.begin(lang)
+  say(text, lang, turnId) {
+    const speech = this.begin(lang, turnId)
     sentenceGroups(text).forEach((part) => speech.add(part))
     return speech.end()
   }
@@ -167,8 +167,9 @@ export class Speaker {
    * fixed phrase for next time. `pending` counts the pieces not yet played.
    * `end()` resolves once everything is said, or as soon as `stop()` is called, with
    * the voice used: 'elevenlabs', 'browser' (fallback), 'none' (no audio) or 'stopped'.
+   * `turnId` (from newTurn) puts the TTS calls in the Langfuse trace of that message.
    */
-  begin(lang) {
+  begin(lang, turnId) {
     this.stop()
     this.unlock()
     const turn = ++this.turn
@@ -182,7 +183,7 @@ export class Speaker {
     let wake = () => {}
     const fetchAt = (i) => {
       const piece = queue[i]
-      if (piece && !piece.audio) piece.audio = this.#audio(piece, signal)
+      if (piece && !piece.audio) piece.audio = this.#audio(piece, signal, turnId)
     }
 
     const run = async () => {
@@ -230,9 +231,9 @@ export class Speaker {
   }
 
   // The piece's MP3, or null if the speech API failed (the browser voice says it then).
-  #audio({ text, cache }, signal) {
+  #audio({ text, cache }, signal, turnId) {
     if (cache && this.cache.has(text)) return this.cache.get(text)
-    const audio = synthesize(text, signal).catch((e) => {
+    const audio = synthesize(text, { signal, turnId }).catch((e) => {
       if (!signal.aborted) console.warn('[Helvox] TTS failed:', e)
       this.cache.delete(text)
       return null

@@ -14,7 +14,8 @@ from backend.speech import SpeechUnavailable, Transcript
 DEFAULT_VOICE_ID = "i6ke7jvmGEVUyV4zjSaT"
 # Low latency (about 0.7 s for a sentence) and more natural than the v2 models.
 TTS_MODEL = "eleven_v4_turbo"
-STT_MODEL = "scribe_v1"
+# scribe_v1 is deprecated by ElevenLabs; v2 is its replacement, at $0.20 per hour (see pricing.py).
+STT_MODEL = "scribe_v2"
 TIMEOUT_S = 30
 
 
@@ -36,7 +37,11 @@ class ElevenLabsSpeech:
             )
         except Exception as e:  # API errors, network, timeout
             raise SpeechUnavailable(f"ElevenLabs STT failed: {_describe(e)}") from e
-        return Transcript(text=(result.text or "").strip(), language=result.language_code)
+        return Transcript(
+            text=(result.text or "").strip(),
+            language=result.language_code,
+            audio_seconds=_audio_seconds(result),
+        )
 
     def speak(self, text: str) -> bytes:
         try:
@@ -49,6 +54,15 @@ class ElevenLabsSpeech:
             return b"".join(chunks)  # the SDK yields byte chunks
         except Exception as e:
             raise SpeechUnavailable(f"ElevenLabs TTS failed: {_describe(e)}") from e
+
+
+def _audio_seconds(result) -> float | None:
+    """Length of the transcribed audio. Older responses lack audio_duration_secs: the
+    end of the last word is then a slight underestimate (trailing silence is billed too)."""
+    if getattr(result, "audio_duration_secs", None):
+        return float(result.audio_duration_secs)
+    ends = [w.end for w in (result.words or []) if w.end is not None]
+    return max(ends) if ends else None
 
 
 def _describe(error: Exception) -> str:
