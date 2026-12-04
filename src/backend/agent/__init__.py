@@ -17,6 +17,7 @@ Each request is one Langfuse trace that mirrors what the system does:
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 
 from langfuse import propagate_attributes
@@ -32,6 +33,15 @@ BASE_PROMPT = (PROMPTS / "prompt.md").read_text(encoding="utf-8")
 # often writes a fake tool result in text instead of calling the tool.
 PROMPT_WITH_TOOLS = BASE_PROMPT + (PROMPTS / "prompt_tools.md").read_text(encoding="utf-8")
 PROMPT_NO_TOOLS = BASE_PROMPT + (PROMPTS / "prompt_no_tools.md").read_text(encoding="utf-8")
+PROMPT_TASK_SUMMARY = (PROMPTS / "prompt_task_summary.md").read_text(encoding="utf-8")
+
+# The task summary is written from the user's latest requests only (the answers are long).
+SUMMARY_TURNS = 6
+SUMMARY_TURN_CHARS = 500
+SUMMARY_MAX_CHARS = 400
+# Amounts, incomes, house and parcel numbers are hidden from the summary writer,
+# so it cannot copy them: "100 000 CHF", "900'000", "12" all become "…".
+NUMBER = re.compile(r"\d(?:[\d'’., \u00a0\u202f]*\d)?")
 
 # A parcel question takes about 4 tool steps (geocode, parcel, zone, RPGA article).
 MAX_STEPS = 10
@@ -40,6 +50,7 @@ TOOLS_PREFIX = "<|tools_prefix|>"
 LEAKED_TOOL_SYNTAX = (TOOLS_PREFIX, "<tool_call>")
 # Sometimes the provider cuts the text right after the prefix: the call is lost, so ask again.
 LEAK_RETRIES = 2
+RETRY_TEMPERATURE = 0.5
 
 
 async def answer(messages: list[Message], conversation_id: str | None = None) -> ChatResponse:
@@ -85,13 +96,17 @@ async def _answer(messages: list[Message]) -> ChatResponse:
     langfuse = tracing.langfuse()
     skilder_error = None
     if skilder.is_configured():
+        # Written while the Skilder session opens; init_skilder awaits it.
+        summary = asyncio.create_task(_task_summary(messages))
         try:
-            async with skilder.connect() as toolbox:
+            async with skilder.connect(summary) as toolbox:
                 with propagate_attributes(skills_available=[{"name": s} for s in toolbox.skills]):
                     return await _tool_loop(messages, toolbox)
         except skilder.SkilderUnavailable as e:
             logger.warning("Skilder unavailable, answering without tools: %s", e)
             skilder_error = str(e)
+        finally:
+            summary.cancel()  # no-op once done; stops it if Skilder failed first
 
     with langfuse.start_as_current_observation(
         name="Fallback · answer without tools" if skilder_error else "Answer without tools",
@@ -102,6 +117,40 @@ async def _answer(messages: list[Message]) -> ChatResponse:
         reply = await asyncio.to_thread(llm.complete, PROMPT_NO_TOOLS, messages)
         span.update(output=reply)
     return ChatResponse(reply=reply, mode="llm")
+
+
+async def _task_summary(messages: list[Message]) -> str:
+    """One sentence on what the user is asking now, for init_skilder.
+
+    Skilder wants an agent-authored sentence, never the user's verbatim message,
+    and it must not carry personal data (CLAUDE.md: incomes and addresses go only
+    to Public AI and the official APIs). Falls back to the fixed TASK_SUMMARY.
+    """
+    requests = [NUMBER.sub("…", m.content.strip()) for m in messages if m.role == "user"]
+    requests = requests[-SUMMARY_TURNS:]
+    listing = "\n".join(f"{i}. {text[:SUMMARY_TURN_CHARS]}" for i, text in enumerate(requests, 1))
+    try:
+        text = await asyncio.to_thread(
+            llm.complete, PROMPT_TASK_SUMMARY,
+            [Message(role="user", content=f"User requests, oldest first:\n{listing}")],
+            "Apertus · task summary", temperature=0, max_tokens=80,
+        )
+    except llm.LLMUnavailable as e:
+        logger.warning("task summary unavailable, using the fixed one: %s", e)
+        return skilder.TASK_SUMMARY
+    summary = " ".join(text.split()).strip('"“”«» ')
+    problem = (
+        "empty" if not summary
+        else "too long" if len(summary) > SUMMARY_MAX_CHARS
+        else "contains a number" if re.search(r"\d", summary)
+        else "copies the user's message"
+        if any(len(r) >= 20 and r.lower() in summary.lower() for r in requests)
+        else None
+    )
+    if problem:
+        logger.warning("task summary rejected (%s), using the fixed one: %r", problem, summary)
+        return skilder.TASK_SUMMARY
+    return summary
 
 
 async def _tool_loop(messages: list[Message], toolbox: skilder.Toolbox) -> ChatResponse:
@@ -170,8 +219,12 @@ async def _next_step(
     """Ask the model for its next step: tool calls (id, name, JSON args), or the answer text."""
     for attempt in range(1, 2 + LEAK_RETRIES):
         name = "Apertus" if attempt == 1 else f"Apertus · retry {attempt - 1}"
+        # At temperature 0 the same prompt gives the same cut-off call again: retries vary it.
+        temperature = 0 if attempt == 1 else RETRY_TEMPERATURE
         # The OpenAI client is blocking: run it off the event loop.
-        message = await asyncio.to_thread(llm.tool_step, prompt, toolbox.openai_tools, name)
+        message = await asyncio.to_thread(
+            llm.tool_step, prompt, toolbox.openai_tools, name, temperature
+        )
         calls = [(c.id, c.function.name, c.function.arguments or "{}") for c in message.tool_calls or []]
         text = message.content or ""
         if not calls:

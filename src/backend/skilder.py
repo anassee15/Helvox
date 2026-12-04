@@ -19,7 +19,7 @@ SKILDER_MCP_URL and SKILDER_API_KEY the agent answers without tools.
 import json
 import os
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -36,7 +36,9 @@ MAX_RESULT_CHARS = 12000  # keeps one tool result from filling the model's conte
 
 DEFAULT_ROLE = "Land Development Feasibility"
 DEFAULT_SKILLS = "Swiss parcel and cadastre lookup;Lausanne RPGA"
-# Sent to init_skilder: a fixed description of the task, never the user's message.
+# init_skilder takes "one agent-authored sentence, never the user's verbatim message",
+# which labels the session and steers the role Skilder suggests. The agent writes it
+# from the conversation (agent._task_summary); this fixed one is the fallback.
 TASK_SUMMARY = (
     "Answer a resident's question on whether a plot in Lausanne can be built on: "
     "parcel and cadastre lookup, zoning, Lausanne RPGA building rules, with cited sources."
@@ -177,14 +179,19 @@ class Toolbox:
             raise SkilderUnavailable(f"learn {path!r} failed: {text[:300]}")
         return text
 
-    async def bootstrap(self, available: set[str]) -> None:
-        """init_skilder, learn the role and the skills, and build the model's functions."""
+    async def bootstrap(self, available: set[str], task_summary: Awaitable[str] | None = None) -> None:
+        """init_skilder, learn the role and the skills, and build the model's functions.
+
+        `task_summary` is awaited only now, so the agent can write it while the MCP
+        session opens.
+        """
         missing = {"init_skilder", "learn", "run_read_tool"} - available
         if missing:
             raise SkilderUnavailable(f"Skilder tools missing: {sorted(missing)}")
+        summary = await task_summary if task_summary is not None else TASK_SUMMARY
         init, _ = await self._raw(
-            "init_skilder", {"task_summary": TASK_SUMMARY},
-            label="init_skilder", shown_input={"task_summary": TASK_SUMMARY}, limit=None,
+            "init_skilder", {"task_summary": summary},
+            label="init_skilder", shown_input={"task_summary": summary}, limit=None,
         )
         match = SESSION_ID.search(init)
         if not match:
@@ -259,8 +266,10 @@ class Toolbox:
 
 
 @asynccontextmanager
-async def connect() -> AsyncIterator[Toolbox]:
+async def connect(task_summary: Awaitable[str] | None = None) -> AsyncIterator[Toolbox]:
     """Open a Skilder session for one chat request, with its skills already learned.
+
+    `task_summary` resolves to the sentence sent to init_skilder (TASK_SUMMARY if None).
 
     Any failure before the toolbox is ready raises SkilderUnavailable. The MCP
     transport runs in an anyio task group, which wraps errors (including the
@@ -271,7 +280,7 @@ async def connect() -> AsyncIterator[Toolbox]:
         raise SkilderUnavailable("SKILDER_MCP_URL or SKILDER_API_KEY is missing in .env")
     opened = False
     try:
-        async with _open() as toolbox:
+        async with _open(task_summary) as toolbox:
             opened = True
             yield toolbox
     except Exception as e:  # ExceptionGroup is an Exception too
@@ -290,7 +299,7 @@ def _leaves(error: BaseException) -> list[BaseException]:
 
 
 @asynccontextmanager
-async def _open() -> AsyncIterator[Toolbox]:
+async def _open(task_summary: Awaitable[str] | None) -> AsyncIterator[Toolbox]:
     async with AsyncExitStack() as stack:
         http = await stack.enter_async_context(
             create_mcp_http_client(
@@ -314,7 +323,7 @@ async def _open() -> AsyncIterator[Toolbox]:
                 await session.initialize()
                 listed = await session.list_tools()
                 toolbox = Toolbox(session)
-                await toolbox.bootstrap({t.name for t in listed.tools})
+                await toolbox.bootstrap({t.name for t in listed.tools}, task_summary)
             except BaseException as e:  # a transport failure arrives here as a cancellation
                 setup.update(level="ERROR", status_message=f"{type(e).__name__}: {e}")
                 raise

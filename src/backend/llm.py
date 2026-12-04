@@ -80,22 +80,30 @@ def _client() -> OpenAI:
     )
 
 
-def complete(system_prompt: str, messages: list[Message], name: str = "Apertus") -> str:
+def complete(
+    system_prompt: str,
+    messages: list[Message],
+    name: str = "Apertus",
+    temperature: float = 0.2,
+    max_tokens: int = 800,
+) -> str:
     """One answer without tools."""
     prompt = [{"role": "system", "content": system_prompt}, *(m.model_dump() for m in messages)]
-    message = _create(name, prompt, {"temperature": 0.2, "max_tokens": 800})
+    message = _create(name, prompt, {"temperature": temperature, "max_tokens": max_tokens})
     if not message.content:
         raise LLMUnavailable("empty answer from the model")
     return message.content.strip()
 
 
-def tool_step(prompt: list[dict], tools: list[dict], name: str = "Apertus") -> ChatCompletionMessage:
+def tool_step(
+    prompt: list[dict], tools: list[dict], name: str = "Apertus", temperature: float = 0
+) -> ChatCompletionMessage:
     """One step of the tool loop: the model either calls tools or answers.
 
     Measured on Infomaniak: tool calls are only parsed with stream=False and
     tool_choice="auto" ("required" and named choices return broken calls).
     """
-    parameters = {"temperature": 0, "max_tokens": 800, "tool_choice": "auto"}
+    parameters = {"temperature": temperature, "max_tokens": 800, "tool_choice": "auto"}
     return _create(name, prompt, parameters, tools=tools)
 
 
