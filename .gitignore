@@ -1,4 +1,5 @@
 .env
+data/*
 
 ### Python ###
 # Byte-compiled / optimized / DLL files
@@ -181,6 +182,7 @@ pyrightconfig.json
 [Ll]ib64
 [Ll]ocal
 [Ss]cripts
+!/scripts/
 pyvenv.cfg
 pip-selfcheck.json
 
@@ -202,5 +204,3 @@ pip-selfcheck.json
 # Ignore all local history of files
 .history
 .ionide
-
-# End of https://www.toptal.com/developers/gitignore/api/visualstudiocode,python,venv

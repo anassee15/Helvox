@@ -24,7 +24,7 @@ A commune cannot send citizens' addresses, incomes and mortgage situations to a 
 4. It is **multilingual by default** (FR/DE/IT, even Romansh), which is a natural Apertus showcase.
 
 **ElevenLabs is a hackathon convenience, not part of the target architecture.** It will be replaced by an open/sovereign speech stack after the event. So:
-- Keep it strictly behind the `speech/` interface (`STT.transcribe(audio) -> text`, `TTS.speak(text) -> audio`). Nothing outside `speech/` may import the ElevenLabs SDK.
+- Keep it strictly behind the `speech/` interface (`STT.transcribe(audio) -> text`, `TTS.speak(text) -> audio`). The ElevenLabs Python SDK (`elevenlabs`) may be used.
 - Always keep **text input** working: voice must never be a single point of failure.
 - Only audio goes to ElevenLabs. Structured personal data (income, address) goes only to Public AI and the official APIs.
 - Pitch/Q&A line: "ElevenLabs is only for the demo. The speech layer is pluggable and the reasoning stays on public infrastructure."
