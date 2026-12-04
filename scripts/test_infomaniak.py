@@ -8,7 +8,7 @@ def main():
     
     client = OpenAI(
         base_url="https://api.infomaniak.com/2/ai/114581/openai/v1",
-        api_key=os.environ["INFOMANIAK_KEY"],
+        api_key=os.environ["LLM_API_KEY"],
     )
     r = client.chat.completions.create(
         model="swiss-ai/Apertus-v1.5-70B",
