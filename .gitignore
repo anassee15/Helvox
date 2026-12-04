@@ -1,5 +1,6 @@
 .env
 data/*
+TODO.txt
 
 ### Python ###
 # Byte-compiled / optimized / DLL files
