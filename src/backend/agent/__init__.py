@@ -54,8 +54,9 @@ AUDIENCE_PROMPTS: dict[str, str] = {
     "citizen": _read("prompt_citizen.md"),
     "expert": _read("prompt_expert.md"),
 }
-# prompt_tools.md keeps two French sentences as measured: without them Apertus
-# often writes a fake tool result in text instead of calling the tool.
+# prompt_tools.md goes before the skills' instructions: placed after them (measured
+# 2026-12-05), Apertus stopped calling the tools on the French demo question. Without its
+# "call the tool immediately" sentence Apertus often writes a fake tool result instead.
 TOOLS_PROMPT = _read("prompt_tools.md")
 # Output tokens per LLM step: an expert answer (facts, analysis, open points with
 # their references) was cut at 800 tokens, a citizen answer is meant to stay short.
@@ -136,8 +137,12 @@ def _log_total(usage: llm.TokenUsage, failed: bool = False) -> None:
     )
 
 
-def _system_prompt(audience: Audience, tools: bool) -> str:
-    return BASE_PROMPT + AUDIENCE_PROMPTS[audience] + (TOOLS_PROMPT if tools else NO_TOOLS_PROMPT)
+def _system_prompt(audience: Audience, skills: str | None = None) -> str:
+    """Base rules, audience, then the tool rules and the skills, or the no-tools rules."""
+    base = BASE_PROMPT + AUDIENCE_PROMPTS[audience]
+    if skills is None:
+        return base + NO_TOOLS_PROMPT
+    return base + TOOLS_PROMPT + "\n" + skills
 
 
 async def _answer(messages: list[Message], emit: Emit, audience: Audience) -> ChatResponse:
@@ -164,7 +169,7 @@ async def _answer(messages: list[Message], emit: Emit, audience: Audience) -> Ch
     ) as span:
         stream = _AnswerStream(emit)
         message = await llm.stream(
-            [{"role": "system", "content": _system_prompt(audience, tools=False)},
+            [{"role": "system", "content": _system_prompt(audience)},
              *(m.model_dump() for m in messages)],
             temperature=0.2, max_tokens=MAX_TOKENS[audience], on_text=stream.feed,
         )
@@ -213,7 +218,7 @@ async def _tool_loop(
 ) -> ChatResponse:
     langfuse = tracing.langfuse()
     prompt: list[dict] = [
-        {"role": "system", "content": _system_prompt(audience, tools=True) + "\n" + toolbox.instructions},
+        {"role": "system", "content": _system_prompt(audience, toolbox.instructions)},
         *(m.model_dump() for m in messages),
     ]
     known_tools = {t["function"]["name"] for t in toolbox.openai_tools}
