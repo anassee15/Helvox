@@ -1,0 +1,325 @@
+"""Skilder MCP client: gives the agent the tools of our Skilder workspace.
+
+Skilder exposes a workspace over MCP (Streamable HTTP). Its protocol is a chain
+of meta-tools: init_skilder (returns a session id), learn a role, learn its
+skills (each lists its tools and their JSON schemas), then run_read_tool. In
+our tests Apertus skipped init_skilder and invented the session id, so the
+backend runs that chain itself on each request (about 1 s):
+
+- the read tools of the configured skills become native functions for Apertus,
+  and a call is sent to run_read_tool with the session id added;
+- the skills' instructions are appended to the system prompt;
+- `learn` (skill resources) and `execute_script` (skill scripts) stay available
+  to the model, with the session id added.
+
+Docs: https://docs.skilder.ai/basics/tool. Skilder is optional: without
+SKILDER_MCP_URL and SKILDER_API_KEY the agent answers without tools.
+"""
+
+import json
+import os
+import re
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import httpx2
+from mcp import ClientSession
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+from backend import tracing
+
+CONNECT_TIMEOUT_S = 15.0
+CALL_TIMEOUT_S = 45.0
+MAX_RESULT_CHARS = 12000  # keeps one tool result from filling the model's context
+
+DEFAULT_ROLE = "Land Development Feasibility"
+DEFAULT_SKILLS = "Swiss parcel and cadastre lookup;Lausanne RPGA"
+# Sent to init_skilder: a fixed description of the task, never the user's message.
+TASK_SUMMARY = (
+    "Answer a resident's question on whether a plot in Lausanne can be built on: "
+    "parcel and cadastre lookup, zoning, Lausanne RPGA building rules, with cited sources."
+)
+
+SESSION_ID = re.compile(r"sks-[A-Za-z0-9-]+")
+# In a learned skill: "### swisstopo_geocode (read)" ... **Input Schema:** ```json {...} ```
+TOOL_SECTION = re.compile(
+    r"^### (?P<name>[A-Za-z0-9_-]+) \((?P<mode>read|write)\)\n(?P<body>.*?)"
+    r"\*\*Input Schema:\*\*\s*```json\n(?P<schema>.*?)\n```",
+    re.M | re.S,
+)
+
+
+class SkilderUnavailable(Exception):
+    """Skilder is not configured, cannot be reached or returned something unusable."""
+
+
+def is_configured() -> bool:
+    return bool(os.getenv("SKILDER_MCP_URL") and os.getenv("SKILDER_API_KEY"))
+
+
+def _allows_write() -> bool:
+    return os.getenv("SKILDER_ALLOW_WRITE", "").strip().lower() == "true"
+
+
+def _skills() -> list[str]:
+    raw = os.getenv("SKILDER_SKILLS") or DEFAULT_SKILLS
+    # ";" because some skill names contain commas, e.g. "(LATC, PDCn)".
+    return [s.strip().strip("/") for s in raw.split(";") if s.strip()]
+
+
+@dataclass
+class _Route:
+    """How a function the model sees maps to a Skilder MCP call."""
+
+    mcp_tool: str  # run_read_tool, run_write_tool, learn or execute_script
+    tool_name: str | None = None  # the workspace tool, for run_*_tool
+    skill: str | None = None  # the skill that gave the tool
+
+
+def _inline_refs(schema: Any, defs: dict) -> Any:
+    """Replace local {"$ref": "#/$defs/X"} by the definition: not every provider resolves refs."""
+    if isinstance(schema, dict):
+        ref = schema.get("$ref", "")
+        if ref.startswith("#/$defs/") and ref.split("/")[-1] in defs:
+            return _inline_refs(defs[ref.split("/")[-1]], defs)
+        return {k: _inline_refs(v, defs) for k, v in schema.items() if k != "$defs"}
+    if isinstance(schema, list):
+        return [_inline_refs(v, defs) for v in schema]
+    return schema
+
+
+def _function(name: str, description: str, parameters: dict) -> dict:
+    parameters = dict(parameters)
+    parameters.setdefault("type", "object")
+    parameters.setdefault("properties", {})
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": parameters},
+    }
+
+
+def _short_description(body: str) -> str:
+    # Keep the summary line and the <use_case> hint, drop long notes.
+    text = re.sub(r"<important_notes>.*?</important_notes>", "", body, flags=re.S)
+    text = re.sub(r"</?use_case>", "", text)
+    return " ".join(text.split())[:600]
+
+
+def _result_text(result, limit: int | None = MAX_RESULT_CHARS) -> str:
+    """Flatten an MCP tool result into the text the model reads."""
+    parts: list[str] = []
+    for item in getattr(result, "content", None) or []:
+        text = getattr(item, "text", None)
+        parts.append(text if text is not None else f"[{getattr(item, 'type', 'content')} omitted]")
+    if not parts and getattr(result, "structured_content", None) is not None:
+        parts.append(json.dumps(result.structured_content, ensure_ascii=False))
+    text = "\n".join(parts) or "(empty result)"
+    if getattr(result, "is_error", False):
+        text = "ERROR: " + text
+    if limit and len(text) > limit:
+        text = text[:limit] + "\n[truncated]"
+    return text
+
+
+class Toolbox:
+    """An open Skilder session: the functions the model may call, and the skills' instructions."""
+
+    def __init__(self, session: ClientSession):
+        self._session = session
+        self._session_id = ""
+        self._routes: dict[str, _Route] = {}
+        self._skills: list[str] = []
+        self.openai_tools: list[dict] = []
+        self.instructions = ""
+
+    async def _raw(
+        self,
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        label: str,
+        shown_input: Any,
+        skill: str | None = None,
+        limit: int | None = MAX_RESULT_CHARS,
+    ) -> tuple[str, bool]:
+        """One MCP call, traced as a Langfuse tool. Returns (text, ok).
+
+        The trace shows `shown_input` (what the model asked for) rather than the
+        MCP payload, which only adds the session id.
+        """
+        with tracing.langfuse().start_as_current_observation(
+            name=label,
+            as_type="tool",
+            input=shown_input,
+            metadata={"mcp_server": "Skilder", "mcp_tool": tool, "skill": skill},
+        ) as observation:
+            try:
+                result = await self._session.call_tool(
+                    tool, arguments, read_timeout_seconds=CALL_TIMEOUT_S
+                )
+            except Exception as e:  # the model reads the error and can try something else
+                error = f"ERROR: {type(e).__name__}: {e}"
+                observation.update(level="ERROR", status_message=error)
+                return error, False
+            text = _result_text(result, limit)
+            ok = not getattr(result, "is_error", False)
+            observation.update(output=text, **({} if ok else {"level": "ERROR", "status_message": text[:300]}))
+            return text, ok
+
+    async def _learn(self, path: str, label: str) -> str:
+        text, ok = await self._raw(
+            "learn", {"sessionId": self._session_id, "path": path},
+            label=label, shown_input={"path": path}, limit=None,
+        )
+        if not ok:
+            raise SkilderUnavailable(f"learn {path!r} failed: {text[:300]}")
+        return text
+
+    async def bootstrap(self, available: set[str]) -> None:
+        """init_skilder, learn the role and the skills, and build the model's functions."""
+        missing = {"init_skilder", "learn", "run_read_tool"} - available
+        if missing:
+            raise SkilderUnavailable(f"Skilder tools missing: {sorted(missing)}")
+        init, _ = await self._raw(
+            "init_skilder", {"task_summary": TASK_SUMMARY},
+            label="init_skilder", shown_input={"task_summary": TASK_SUMMARY}, limit=None,
+        )
+        match = SESSION_ID.search(init)
+        if not match:
+            raise SkilderUnavailable(f"no session id in init_skilder result: {init[:300]}")
+        self._session_id = match.group(0)
+
+        role = os.getenv("SKILDER_ROLE") or DEFAULT_ROLE
+        await self._learn(f"/roles/{role}", label=f"Learn role · {role}")
+        sections = []
+        for skill in _skills():
+            text = await self._learn(f"/{skill}", label=f"Learn skill · {skill}")
+            self._skills.append(skill)
+            self._add_tools(text, skill)
+            # The tool schemas are given as functions: keep only the instructions and resources.
+            sections.append(re.sub(r"\n## Available Tools\n.*?(?=\n## |\Z)", "\n", text, flags=re.S))
+
+        self._routes["learn"] = _Route("learn")
+        self.openai_tools.append(_function(
+            "learn",
+            "Read a resource of a learned skill, e.g. /Lausanne RPGA/references/07-zones-mixtes.md. "
+            "Use the exact path given in the skill instructions.",
+            {"properties": {"path": {"type": "string", "description": "Resource path"}},
+             "required": ["path"]},
+        ))
+        if "execute_script" in available:
+            self._routes["execute_script"] = _Route("execute_script")
+            self.openai_tools.append(_function(
+                "execute_script",
+                "Run a script of a learned skill with CLI-style arguments, e.g. "
+                "/Lausanne RPGA/pga_lookup.ts article 101",
+                {"properties": {"path": {"type": "string", "description": "Script path and arguments"}},
+                 "required": ["path"]},
+            ))
+        self.instructions = "\n\n".join(sections)
+
+    def _add_tools(self, skill_text: str, skill: str) -> None:
+        for m in TOOL_SECTION.finditer(skill_text):
+            name, mode = m.group("name"), m.group("mode")
+            if name in self._routes or (mode == "write" and not _allows_write()):
+                continue
+            try:
+                schema = json.loads(m.group("schema"))
+            except json.JSONDecodeError:
+                continue  # a tool we can't describe is a tool the model can't call correctly
+            schema = _inline_refs(schema, schema.get("$defs", {}))
+            schema.pop("title", None)
+            self._routes[name] = _Route(f"run_{mode}_tool", name, skill)
+            self.openai_tools.append(_function(name, _short_description(m.group("body")), schema))
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> str:
+        route = self._routes.get(name)
+        if route is None:
+            return f"ERROR: unknown tool {name!r}. Available: {', '.join(sorted(self._routes))}"
+        skill = route.skill
+        if route.tool_name:
+            payload = {"tool_name": route.tool_name, "tool_input": arguments}
+        else:
+            path = str(arguments.get("path", ""))
+            skill = next((s for s in self._skills if path.startswith(f"/{s}/")), None)
+            if skill is None:
+                return "ERROR: the path must start with a learned skill, e.g. /Lausanne RPGA/..."
+            payload = {"path": path}
+        text, _ = await self._raw(
+            route.mcp_tool, {**payload, "sessionId": self._session_id},
+            label=name, shown_input=arguments, skill=skill,
+        )
+        return text
+
+    @property
+    def skills(self) -> list[str]:
+        return list(self._skills)
+
+
+@asynccontextmanager
+async def connect() -> AsyncIterator[Toolbox]:
+    """Open a Skilder session for one chat request, with its skills already learned.
+
+    Any failure before the toolbox is ready raises SkilderUnavailable. The MCP
+    transport runs in an anyio task group, which wraps errors (including the
+    caller's) in ExceptionGroups: they are unwrapped so that callers can catch
+    LLMUnavailable or SkilderUnavailable as usual.
+    """
+    if not is_configured():
+        raise SkilderUnavailable("SKILDER_MCP_URL or SKILDER_API_KEY is missing in .env")
+    opened = False
+    try:
+        async with _open() as toolbox:
+            opened = True
+            yield toolbox
+    except Exception as e:  # ExceptionGroup is an Exception too
+        leaves = _leaves(e)
+        if not opened:  # network, auth, protocol: the agent answers without tools
+            raise SkilderUnavailable("; ".join(f"{type(x).__name__}: {x}" for x in leaves)) from e
+        if len(leaves) == 1:
+            raise leaves[0] from None
+        raise
+
+
+def _leaves(error: BaseException) -> list[BaseException]:
+    if not isinstance(error, BaseExceptionGroup):
+        return [error]
+    return [leaf for e in error.exceptions for leaf in _leaves(e)]
+
+
+@asynccontextmanager
+async def _open() -> AsyncIterator[Toolbox]:
+    async with AsyncExitStack() as stack:
+        http = await stack.enter_async_context(
+            create_mcp_http_client(
+                headers={"Authorization": f"Bearer {os.environ['SKILDER_API_KEY']}"},
+                timeout=httpx2.Timeout(CONNECT_TIMEOUT_S, read=CALL_TIMEOUT_S),
+            )
+        )
+        read, write = await stack.enter_async_context(
+            streamable_http_client(os.environ["SKILDER_MCP_URL"], http_client=http)
+        )
+        session = await stack.enter_async_context(
+            ClientSession(read, write, read_timeout_seconds=CALL_TIMEOUT_S)
+        )
+        with tracing.langfuse().start_as_current_observation(
+            name="Skilder · session setup",
+            as_type="chain",
+            input={"server": httpx2.URL(os.environ["SKILDER_MCP_URL"]).host,
+                   "role": os.getenv("SKILDER_ROLE") or DEFAULT_ROLE, "skills": _skills()},
+        ) as setup:
+            try:
+                await session.initialize()
+                listed = await session.list_tools()
+                toolbox = Toolbox(session)
+                await toolbox.bootstrap({t.name for t in listed.tools})
+            except BaseException as e:  # a transport failure arrives here as a cancellation
+                setup.update(level="ERROR", status_message=f"{type(e).__name__}: {e}")
+                raise
+            setup.update(output={
+                "tools_for_the_model": [t["function"]["name"] for t in toolbox.openai_tools],
+                "instructions_chars": len(toolbox.instructions),
+            })
+        yield toolbox
