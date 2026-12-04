@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { audienceLabel } from './Audience.jsx'
 import { Mark } from './brand.jsx'
 import { Icon } from './icons.jsx'
 import Markdown from './Markdown.jsx'
@@ -99,6 +100,9 @@ export default function Answer({ message, speaking, onReadAloud, large = false }
             <button type="button" className="icon-btn small" onClick={copy} aria-label="Copier" title="Copier">
               <Icon name={copied ? 'check' : 'copy'} size={16} />
             </button>
+            {message.audience && message.mode !== 'fallback' && (
+              <span className="answer-audience">Réponse {audienceLabel(message.audience).toLowerCase()}</span>
+            )}
           </div>
         )}
       </div>

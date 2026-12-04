@@ -37,16 +37,30 @@ from pathlib import Path
 from langfuse import propagate_attributes
 
 from backend import llm, skilder, tracing
-from backend.schemas import ChatResponse, Message, ToolCall
+from backend.schemas import Audience, ChatResponse, Message, ToolCall
 
 logger = logging.getLogger("uvicorn.error")
 
 PROMPTS = Path(__file__).parent
-BASE_PROMPT = (PROMPTS / "prompt.md").read_text(encoding="utf-8")
+
+
+def _read(name: str) -> str:
+    return (PROMPTS / name).read_text(encoding="utf-8")
+
+
+BASE_PROMPT = _read("prompt.md")
+# How to answer, by audience: plain words and next steps, or every value and reference.
+AUDIENCE_PROMPTS: dict[str, str] = {
+    "citizen": _read("prompt_citizen.md"),
+    "expert": _read("prompt_expert.md"),
+}
 # prompt_tools.md keeps two French sentences as measured: without them Apertus
 # often writes a fake tool result in text instead of calling the tool.
-PROMPT_WITH_TOOLS = BASE_PROMPT + (PROMPTS / "prompt_tools.md").read_text(encoding="utf-8")
-PROMPT_NO_TOOLS = BASE_PROMPT + (PROMPTS / "prompt_no_tools.md").read_text(encoding="utf-8")
+TOOLS_PROMPT = _read("prompt_tools.md")
+# Output tokens per LLM step: an expert answer (facts, analysis, open points with
+# their references) was cut at 800 tokens, a citizen answer is meant to stay short.
+MAX_TOKENS: dict[str, int] = {"citizen": 800, "expert": 2000}
+NO_TOOLS_PROMPT = _read("prompt_no_tools.md")
 PROMPT_TASK_SUMMARY = (PROMPTS / "prompt_task_summary.md").read_text(encoding="utf-8")
 
 # The task summary is written from the user's latest requests only (the answers are long).
@@ -81,6 +95,7 @@ async def answer(
     conversation_id: str | None = None,
     emit: Emit = _ignore,
     turn_id: str | None = None,
+    audience: Audience = "citizen",
 ) -> ChatResponse:
     langfuse = tracing.langfuse()
     # The root of the turn's trace, which the ElevenLabs calls of the turn join.
@@ -88,15 +103,15 @@ async def answer(
         name="Helvox",
         as_type="agent",
         input=[m.model_dump() for m in messages],
-        metadata={"model": llm.model_name()},
+        metadata={"model": llm.model_name(), "audience": audience},
     ) as root, propagate_attributes(
         trace_name=tracing.TURN_TRACE_NAME,
         session_id=conversation_id,  # groups the turns of one conversation in Langfuse Sessions
-        tags=["skilder" if skilder.is_configured() else "no-tools"],
+        tags=["skilder" if skilder.is_configured() else "no-tools", f"audience:{audience}"],
     ):
         with llm.track_usage() as usage:
             try:
-                response = await _answer(messages, emit)
+                response = await _answer(messages, emit, audience)
             except llm.LLMUnavailable as e:
                 _log_total(usage, failed=True)
                 root.update(level="ERROR", status_message=str(e), metadata={"usage": usage.as_dict()})
@@ -121,7 +136,11 @@ def _log_total(usage: llm.TokenUsage, failed: bool = False) -> None:
     )
 
 
-async def _answer(messages: list[Message], emit: Emit) -> ChatResponse:
+def _system_prompt(audience: Audience, tools: bool) -> str:
+    return BASE_PROMPT + AUDIENCE_PROMPTS[audience] + (TOOLS_PROMPT if tools else NO_TOOLS_PROMPT)
+
+
+async def _answer(messages: list[Message], emit: Emit, audience: Audience) -> ChatResponse:
     langfuse = tracing.langfuse()
     skilder_error = None
     if skilder.is_configured():
@@ -130,7 +149,7 @@ async def _answer(messages: list[Message], emit: Emit) -> ChatResponse:
         try:
             async with skilder.connect(summary) as toolbox:
                 with propagate_attributes(skills_available=[{"name": s} for s in toolbox.skills]):
-                    return await _tool_loop(messages, toolbox, emit)
+                    return await _tool_loop(messages, toolbox, emit, audience)
         except skilder.SkilderUnavailable as e:
             logger.warning("Skilder unavailable, answering without tools: %s", e)
             skilder_error = str(e)
@@ -145,8 +164,9 @@ async def _answer(messages: list[Message], emit: Emit) -> ChatResponse:
     ) as span:
         stream = _AnswerStream(emit)
         message = await llm.stream(
-            [{"role": "system", "content": PROMPT_NO_TOOLS}, *(m.model_dump() for m in messages)],
-            temperature=0.2, on_text=stream.feed,
+            [{"role": "system", "content": _system_prompt(audience, tools=False)},
+             *(m.model_dump() for m in messages)],
+            temperature=0.2, max_tokens=MAX_TOKENS[audience], on_text=stream.feed,
         )
         stream.flush()
         reply = _final_text(message.content)
@@ -188,17 +208,19 @@ async def _task_summary(messages: list[Message]) -> str:
     return summary
 
 
-async def _tool_loop(messages: list[Message], toolbox: skilder.Toolbox, emit: Emit) -> ChatResponse:
+async def _tool_loop(
+    messages: list[Message], toolbox: skilder.Toolbox, emit: Emit, audience: Audience
+) -> ChatResponse:
     langfuse = tracing.langfuse()
     prompt: list[dict] = [
-        {"role": "system", "content": PROMPT_WITH_TOOLS + "\n" + toolbox.instructions},
+        {"role": "system", "content": _system_prompt(audience, tools=True) + "\n" + toolbox.instructions},
         *(m.model_dump() for m in messages),
     ]
     known_tools = {t["function"]["name"] for t in toolbox.openai_tools}
     trace: list[ToolCall] = []
     for step in range(1, MAX_STEPS + 1):
         with langfuse.start_as_current_observation(name=f"Step {step}", as_type="chain") as span:
-            calls, text = await _next_step(prompt, toolbox, step, emit)
+            calls, text = await _next_step(prompt, toolbox, step, emit, MAX_TOKENS[audience])
             if not calls:
                 span.update(name=f"Step {step} · answer")
                 reply = _final_text(text)
@@ -299,7 +321,7 @@ class _AnswerStream:
 
 
 async def _next_step(
-    prompt: list[dict], toolbox: skilder.Toolbox, step: int, emit: Emit
+    prompt: list[dict], toolbox: skilder.Toolbox, step: int, emit: Emit, max_tokens: int
 ) -> tuple[list[tuple[str, str, str]], str]:
     """Ask the model for its next step: tool calls (id, name, JSON args), or the answer text."""
     for attempt in range(1, 2 + LEAK_RETRIES):
@@ -308,7 +330,7 @@ async def _next_step(
         temperature = 0 if attempt == 1 else RETRY_TEMPERATURE
         stream = _AnswerStream(emit)
         message = await llm.stream(
-            prompt, toolbox.openai_tools, name, temperature, on_text=stream.feed
+            prompt, toolbox.openai_tools, name, temperature, max_tokens, on_text=stream.feed
         )
         calls, text = message.tool_calls, message.content
         if not calls:

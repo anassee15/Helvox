@@ -4,6 +4,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+# Who the answer is for: "citizen" gets plain words and next steps,
+# "expert" (architect, notary, commune official…) a detailed answer with every reference.
+Audience = Literal["citizen", "expert"]
+
 
 class Message(BaseModel):
     # "system" is deliberately excluded: only the server sets the system prompt.
@@ -20,6 +24,7 @@ class ChatRequest(BaseModel):
     turn_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]+$")
     # One of HealthResponse.llm_models; None uses the default model.
     model: str | None = Field(default=None, max_length=128)
+    audience: Audience = "citizen"
 
 
 class Source(BaseModel):

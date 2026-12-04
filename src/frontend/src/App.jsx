@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Answer from './Answer.jsx'
+import { AudienceSwitch, DEFAULT_AUDIENCE, isAudience } from './Audience.jsx'
 import {
   currentConversation,
   getHealth,
@@ -17,43 +18,71 @@ import Sidebar from './Sidebar.jsx'
 import { speechText } from './speechText.js'
 import VoiceMode from './VoiceMode.jsx'
 
-// Example questions on the welcome screen, by topic. A click asks the question.
+// Example questions on the welcome screen, by topic and audience. A click asks the question.
 const TOPICS = [
   {
     id: 'construire',
     label: 'Construire',
-    questions: [
-      'Puis-je construire une maison au chemin des Fleurettes 12, 1007 Lausanne ?',
-      'Quelle surface puis-je bâtir sur ma parcelle à l’avenue de Béthusy 50 ?',
-      'Quelles restrictions s’appliquent au chemin de Montolivet 20 ?',
-    ],
+    questions: {
+      citizen: [
+        'Puis-je construire une maison au chemin des Fleurettes 12, 1007 Lausanne ?',
+        'Quelle surface puis-je bâtir sur ma parcelle à l’avenue de Béthusy 50 ?',
+        'Quelles restrictions s’appliquent au chemin de Montolivet 20 ?',
+      ],
+      expert: [
+        'Quel indice d’utilisation du sol s’applique à l’avenue de Béthusy 50, avec la référence du règlement ?',
+        'Quelles restrictions RDPPF grèvent la parcelle du chemin de Montolivet 20 ?',
+        'Surface de plancher déterminante constructible au chemin des Fleurettes 12, 1007 Lausanne ?',
+      ],
+    },
   },
   {
     id: 'demarches',
     label: 'Permis et démarches',
-    questions: [
-      'Quelles démarches pour obtenir un permis de construire à Lausanne ?',
-      'Combien de temps dure la mise à l’enquête publique ?',
-      'Quels documents joindre à une demande de permis ?',
-    ],
+    questions: {
+      citizen: [
+        'Quelles démarches pour obtenir un permis de construire à Lausanne ?',
+        'Combien de temps dure la mise à l’enquête publique ?',
+        'Quels documents joindre à une demande de permis ?',
+      ],
+      expert: [
+        'Agrandissement d’une villa : permis de construire ou dispense d’enquête selon la LATC ?',
+        'Quelles pièces la CAMAC exige-t-elle pour un dossier de demande de permis ?',
+        'Quels délais légaux pour l’enquête publique et les oppositions selon la LATC ?',
+      ],
+    },
   },
   {
     id: 'zone',
     label: 'Zones et règlements',
-    questions: [
-      'Dans quelle zone se trouve l’avenue de Béthusy 50 ?',
-      'Quelle hauteur est autorisée en zone mixte de moyenne densité ?',
-      'Que dit l’article 101 du règlement communal ?',
-    ],
+    questions: {
+      citizen: [
+        'Dans quelle zone se trouve l’avenue de Béthusy 50 ?',
+        'Quelle hauteur est autorisée en zone mixte de moyenne densité ?',
+        'Que dit l’article 101 du règlement communal ?',
+      ],
+      expert: [
+        'Règles de hauteur et de distance aux limites en zone mixte de moyenne densité du PGA ?',
+        'Que prévoit l’article 101 du règlement du PGA, et quelles exceptions s’appliquent ?',
+        'Affectation et restrictions de droit public de l’avenue de Béthusy 50 ?',
+      ],
+    },
   },
   {
     id: 'financement',
     label: 'Financement',
-    questions: [
-      'Avec 150 000 CHF de revenu, puis-je financer un projet à 1,2 million ?',
-      'Combien de fonds propres faut-il pour construire ?',
-      'Puis-je utiliser mon 2e pilier pour construire ?',
-    ],
+    questions: {
+      citizen: [
+        'Avec 150 000 CHF de revenu, puis-je financer un projet à 1,2 million ?',
+        'Combien de fonds propres faut-il pour construire ?',
+        'Puis-je utiliser mon 2e pilier pour construire ?',
+      ],
+      expert: [
+        'Tenabilité : revenu brut 150 000 CHF, projet 1,2 million, fonds propres 300 000 CHF dont 100 000 CHF de 2e pilier ?',
+        'Quelles règles s’appliquent aux fonds propres durs et au 2e pilier dans un financement ?',
+        'Quels taux théorique, amortissement et frais d’entretien pour le calcul de tenabilité ?',
+      ],
+    },
   },
 ]
 
@@ -64,6 +93,7 @@ const MAX_HISTORY = 20
 const WIDE_SCREEN = '(min-width: 900px)'
 
 const MODEL_KEY = 'helvox.model'
+const AUDIENCE_KEY = 'helvox.audience'
 
 // localStorage throws in some private modes: the choice then lasts for the page only.
 const stored = {
@@ -120,6 +150,10 @@ export default function App() {
   const [error, setError] = useState(null)
   const [health, setHealth] = useState(undefined)
   const [chosenModel, setChosenModel] = useState(() => stored.get(MODEL_KEY))
+  const [audience, setAudience] = useState(() => {
+    const saved = stored.get(AUDIENCE_KEY)
+    return isAudience(saved) ? saved : DEFAULT_AUDIENCE
+  })
   const [voiceOpen, setVoiceOpen] = useState(false)
   const [voiceFrom, setVoiceFrom] = useState(0) // first message of the voice session
   const [speakingIndex, setSpeakingIndex] = useState(null)
@@ -154,11 +188,12 @@ export default function App() {
       id: conversationId,
       title: titleOf(messages),
       messages,
+      audience,
       updatedAt: Date.now(),
     })
     setConversations(next)
     saveConversations(next)
-  }, [messages, loading, conversationId, conversations])
+  }, [messages, loading, conversationId, conversations, audience])
 
   const voiceAvailable = micSupported() && health?.speech_configured !== false
 
@@ -169,6 +204,12 @@ export default function App() {
   function chooseModel(id) {
     setChosenModel(id)
     stored.set(MODEL_KEY, id)
+  }
+
+  /** Applies from the next question on, also in the conversation on screen. */
+  function chooseAudience(id) {
+    setAudience(id)
+    stored.set(AUDIENCE_KEY, id)
   }
 
   /**
@@ -187,6 +228,7 @@ export default function App() {
       streaming: true,
       language: language ?? guessLanguage(content),
       turnId, // "read aloud" adds its TTS calls to this turn's trace
+      audience,
     }
     const updateAnswer = (change) =>
       setMessages((current) => current.map((m, i) => (i === index ? change(m) : m)))
@@ -202,7 +244,7 @@ export default function App() {
         .slice(-MAX_HISTORY)
         .map(({ role, content }) => ({ role, content: content.slice(0, MAX_LENGTH) }))
       const { reply, sources, mode, tool_calls } = await streamChat(
-        { messages: history, model, turnId },
+        { messages: history, model, turnId, audience },
         (event) => updateAnswer((answer) => applyEvent(answer, event)),
         controller.signal,
       )
@@ -215,6 +257,7 @@ export default function App() {
         toolCalls: tool_calls,
         language: draft.language,
         turnId,
+        audience,
       }
       updateAnswer(() => answer)
       return answer
@@ -298,6 +341,7 @@ export default function App() {
     resumeConversation(id)
     setConversationId(id)
     setMessages(conversation.messages)
+    if (isAudience(conversation.audience)) chooseAudience(conversation.audience)
   }
 
   // The latest question asked in this voice session, and its answer.
@@ -323,7 +367,13 @@ export default function App() {
       busy={loading}
       voiceAvailable={voiceAvailable}
       rows={empty ? 2 : 1}
-      placeholder={empty ? 'Posez votre question sur une démarche, une parcelle, un permis…' : 'Répondre à Helvox…'}
+      placeholder={
+        !empty
+          ? 'Répondre à Helvox…'
+          : audience === 'expert'
+            ? 'Parcelle, zone, article de règlement, procédure, tenabilité…'
+            : 'Posez votre question sur une démarche, une parcelle, un permis…'
+      }
       modelPicker={<ModelPicker health={health} models={models} value={model} onChange={chooseModel} />}
     />
   )
@@ -357,7 +407,8 @@ export default function App() {
                   </h1>
                   <p className="home-lede">Comment puis-je vous aider&nbsp;?</p>
                 </div>
-                <Topics onAsk={sendTyped} />
+                <AudienceSwitch value={audience} onChange={chooseAudience} detailed />
+                <Topics audience={audience} onAsk={sendTyped} />
                 {errorBox}
                 {composer}
               </div>
@@ -379,6 +430,9 @@ export default function App() {
               >
                 <Logo className="chat-logo" />
               </button>
+              <div className="chat-header-side">
+                <AudienceSwitch value={audience} onChange={chooseAudience} />
+              </div>
             </header>
             <main className="chat">
               <div className="thread">
@@ -427,7 +481,7 @@ export default function App() {
 }
 
 /** Topic pills; the open topic lists its example questions. */
-function Topics({ onAsk }) {
+function Topics({ audience, onAsk }) {
   const [open, setOpen] = useState(TOPICS[0].id)
   const topic = TOPICS.find((t) => t.id === open)
 
@@ -448,7 +502,7 @@ function Topics({ onAsk }) {
       </div>
       {topic && (
         <ul className="topic-questions" aria-label={`Exemples · ${topic.label}`}>
-          {topic.questions.map((q) => (
+          {topic.questions[audience].map((q) => (
             <li key={q}>
               <button type="button" className="topic-question" onClick={() => onAsk(q)}>
                 <Icon name="arrowUpRight" size={16} />

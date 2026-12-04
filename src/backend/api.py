@@ -68,7 +68,10 @@ async def chat(request: ChatRequest) -> ChatResponse:
     _check_model(request)
     try:
         with llm.use_model(request.model):
-            return await agent.answer(request.messages, request.conversation_id, turn_id=request.turn_id)
+            return await agent.answer(
+                request.messages, request.conversation_id,
+                turn_id=request.turn_id, audience=request.audience,
+            )
     except llm.LLMUnavailable as e:
         logger.warning("LLM unavailable: %s", e)
         return ChatResponse(reply=FALLBACK_REPLY, mode="fallback")
@@ -87,7 +90,8 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
         try:
             with llm.use_model(request.model):  # set inside the task: its context is its own
                 response = await agent.answer(
-                    request.messages, request.conversation_id, events.put_nowait, request.turn_id
+                    request.messages, request.conversation_id, events.put_nowait,
+                    request.turn_id, request.audience,
                 )
             events.put_nowait({"type": "done", **response.model_dump()})
         except llm.LLMUnavailable as e:
