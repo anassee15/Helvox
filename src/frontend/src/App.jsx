@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getHealth, newConversation, streamChat, transcribe } from './api.js'
 import { Mic, Speaker, micSupported, speechLang } from './audio.js'
 import { Icon } from './icons.jsx'
+import { describeCall, idleLabel } from './steps.js'
 import VoiceMode from './VoiceMode.jsx'
 
 // Demo questions: one per step of the story, plus the multilingual moment.
@@ -52,17 +53,12 @@ function applyEvent(answer, event) {
   switch (event.type) {
     case 'delta':
       return { ...answer, content: answer.content + event.text }
-    case 'reset':
-      // The text was the agent's reasoning before a tool call: it goes with that call.
-      return { ...answer, content: '', thought: answer.content.trim() }
+    case 'reset': // the text was reasoning before a tool call, not the answer
+      return { ...answer, content: '' }
     case 'tool_start':
       return {
         ...answer,
-        thought: '',
-        toolCalls: [
-          ...answer.toolCalls,
-          { name: event.name, arguments: event.arguments, running: true, thought: answer.thought },
-        ],
+        toolCalls: [...answer.toolCalls, { name: event.name, arguments: event.arguments, running: true }],
       }
     case 'tool_end': {
       const toolCalls = [...answer.toolCalls]
@@ -122,7 +118,6 @@ export default function App() {
     const draft = {
       role: 'assistant',
       content: '',
-      thought: '',
       toolCalls: [],
       streaming: true,
       language: language ?? guessLanguage(content),
@@ -146,12 +141,15 @@ export default function App() {
         controller.signal,
       )
       // The final reply replaces the streamed text (they differ if the answer check failed).
-      const answer = { role: 'assistant', content: reply, sources, mode, language: draft.language }
-      updateAnswer((streamed) => ({
-        ...answer,
-        // Keep the reasoning shown live next to each call.
-        toolCalls: tool_calls.map((call, i) => ({ ...call, thought: streamed.toolCalls[i]?.thought })),
-      }))
+      const answer = {
+        role: 'assistant',
+        content: reply,
+        sources,
+        mode,
+        toolCalls: tool_calls,
+        language: draft.language,
+      }
+      updateAnswer(() => answer)
       return answer
     } catch (e) {
       // A new conversation aborted this one: its messages are already gone.
@@ -353,22 +351,33 @@ function Answer({ message, speaking, onReadAloud }) {
       <span className="avatar">H</span>
       <div className="answer">
         {tools.length > 0 && (
-          // Open while the agent works, so its steps can be watched live.
-          <details className="trace" open={streaming || undefined}>
+          // Open while Helvox works, folded once the answer starts.
+          <details className="trace" open={(streaming && !message.content) || undefined}>
             <summary>
-              <Icon name="tool" size={14} /> {tools.length} appel{tools.length > 1 ? 's' : ''} d’outils
+              <Icon name="tool" size={14} />{' '}
+              {streaming
+                ? 'Helvox consulte les sources officielles'
+                : `${tools.length} étape${tools.length > 1 ? 's' : ''} de recherche`}
             </summary>
             <ol>
-              {tools.map((call, i) => (
-                <li key={i} className={call.running ? 'running' : call.ok ? '' : 'failed'}>
-                  {call.thought && <p className="thought">{call.thought}</p>}
-                  <span className="call">
-                    <code>{call.name}</code>
-                    <span className="args">{call.arguments}</span>
-                    {call.running && <span className="dots" />}
-                  </span>
-                </li>
-              ))}
+              {tools.map((call, i) => {
+                const { label, detail } = describeCall(call.name, call.arguments)
+                const state = call.running ? 'running' : call.ok ? 'done' : 'failed'
+                return (
+                  <li key={i} className={state} title={`${call.name} ${call.arguments}`}>
+                    <span className="step-mark" aria-hidden="true">
+                      {state === 'done' && <Icon name="check" size={13} />}
+                      {state === 'failed' && <Icon name="close" size={13} />}
+                    </span>
+                    <span className="step-label">
+                      {label}
+                      {detail && <span className="step-detail"> · {detail}</span>}
+                      {state === 'running' && <span className="dots" />}
+                      {state === 'failed' && <span className="step-detail"> (indisponible)</span>}
+                    </span>
+                  </li>
+                )
+              })}
             </ol>
           </details>
         )}
@@ -379,9 +388,11 @@ function Answer({ message, speaking, onReadAloud }) {
             {streaming && <span className="caret" aria-hidden="true" />}
           </p>
         ) : (
-          streaming && (
+          streaming &&
+          !tools.some((call) => call.running) && (
             <p className="answer-thinking" aria-live="polite">
-              Helvox consulte les sources officielles<span className="dots" />
+              {idleLabel(tools)}
+              <span className="dots" />
             </p>
           )
         )}

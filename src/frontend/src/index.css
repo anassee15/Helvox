@@ -349,43 +349,46 @@ a {
 }
 
 .trace li {
-  padding: 3px 10px;
-}
-
-.trace .call {
   display: flex;
+  align-items: baseline;
   gap: 8px;
-}
-
-/* What the agent wrote before the call: shown live, then kept with the call. */
-.trace .thought {
-  margin: 2px 0 2px;
-  font-size: 13px;
-  font-style: italic;
-  line-height: 1.45;
-}
-
-.trace li.running code {
-  color: var(--red);
-}
-
-.trace li.failed code {
-  color: var(--red);
-  text-decoration: line-through;
-}
-
-.trace code {
-  flex: none;
+  padding: 3px 10px;
   color: var(--ink);
-  font-size: 12px;
 }
 
-.trace .args {
-  overflow: hidden;
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 12px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.trace .step-mark {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 14px;
+  align-self: center;
+}
+
+.trace li.done .step-mark {
+  color: var(--ok);
+}
+
+.trace li.failed .step-mark,
+.trace li.failed .step-label {
+  color: var(--mute);
+}
+
+/* The step being run: a pulsing dot. */
+.trace li.running .step-mark::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--red);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.25; }
+}
+
+.trace .step-detail {
+  color: var(--mute);
 }
 
 .sources {

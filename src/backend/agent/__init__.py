@@ -19,6 +19,8 @@ Every LLM call is streamed. `emit` gets the events the web app shows live:
     {"type": "delta", "text"}                     a piece of the answer
     {"type": "reset"}                             drop the text shown so far: it
                                                   was reasoning before a tool call
+The text of a step is held back until it is clearly the answer, so the
+reasoning Apertus writes before a tool call is not shown (see _AnswerStream).
 """
 
 import asyncio
@@ -59,6 +61,9 @@ LEAKED_TOOL_SYNTAX = (TOOLS_PREFIX, "<tool_call>")
 # Sometimes the provider cuts the text right after the prefix: the call is lost, so ask again.
 LEAK_RETRIES = 2
 RETRY_TEMPERATURE = 0.5
+# Apertus' reasoning before a tool call measured 160–620 characters: a step's text
+# is only streamed past this length, or when the step ends without a call.
+HOLD_CHARS = 1000
 
 Emit = Callable[[dict], None]
 
@@ -238,12 +243,13 @@ async def _run_tool(toolbox: skilder.Toolbox, known: set[str], name: str, raw_ar
 
 
 class _AnswerStream:
-    """Forwards a step's text as it streams, but never Apertus' raw tool-call syntax.
+    """Forwards a step's answer text as it streams, but not reasoning or tool calls.
 
     A step is either the answer, a tool call (`<|tools_prefix|>[...]`), or some
-    reasoning then a call; it is not known until the text is done. Text is sent
-    until a marker shows up, holding back a tail that could be a marker's start.
-    If the step turns out to be a tool call, discard() tells the web app to drop
+    reasoning then a call; it is not known until the text is done. Nothing is
+    sent before HOLD_CHARS (reasoning is shorter), then text is sent until a
+    marker shows up, holding back a tail that could be a marker's start. If the
+    step still turns out to be a tool call, discard() tells the web app to drop
     what it showed.
     """
 
@@ -260,8 +266,9 @@ class _AnswerStream:
         found = [i for i in map(self.text.find, LEAKED_TOOL_SYNTAX) if i >= 0]
         if found:
             self.blocked = True
-            self._send(min(found))
-        else:
+            if self.sent:
+                self._send(min(found))
+        elif self.sent or len(self.text) >= HOLD_CHARS:
             held = max(
                 (k for m in LEAKED_TOOL_SYNTAX for k in range(1, len(m)) if self.text.endswith(m[:k])),
                 default=0,
