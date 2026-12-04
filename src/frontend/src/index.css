@@ -349,9 +349,24 @@ a {
 }
 
 .trace li {
+  padding: 3px 10px;
+}
+
+.trace .call {
   display: flex;
   gap: 8px;
-  padding: 3px 10px;
+}
+
+/* What the agent wrote before the call: shown live, then kept with the call. */
+.trace .thought {
+  margin: 2px 0 2px;
+  font-size: 13px;
+  font-style: italic;
+  line-height: 1.45;
+}
+
+.trace li.running code {
+  color: var(--red);
 }
 
 .trace li.failed code {
@@ -404,13 +419,28 @@ a {
   margin-left: -8px;
 }
 
-.pending {
-  align-items: center !important;
+.msg.streaming .avatar {
+  animation: breathe 1.4s ease-in-out infinite;
+}
+
+.answer-thinking {
+  margin: 0;
   color: var(--mute);
 }
 
-.pending .avatar {
-  animation: breathe 1.4s ease-in-out infinite;
+/* Cursor at the end of the answer while it streams. */
+.caret {
+  display: inline-block;
+  width: 0.5em;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  background: var(--red);
+  animation: blink 1s steps(2, start) infinite;
+}
+
+@keyframes blink {
+  to { visibility: hidden; }
 }
 
 .dots::after {

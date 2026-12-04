@@ -101,6 +101,7 @@ make dev                # API on :8000, web app on http://localhost:5173
 
 - `GET /health`: status and configured model
 - `POST /chat`: `{"messages": [{"role": "user", "content": "..."}]}` returns `{"reply", "sources", "mode"}`. `mode` is `fallback` when the model can't be reached. `tool_calls` lists the Skilder tools the agent called.
+- `POST /chat/stream`: same body, answered as Server-Sent Events, which the web app uses. Events: `tool_start` / `tool_end` (each tool call, live), `delta` (a piece of the answer), `reset` (drop the text so far: it was the agent's reasoning before a tool call), then `done` with the same JSON as `/chat`. Infomaniak does not parse tool calls when streaming, so the agent reads Apertus' raw `<|tools_prefix|>` syntax itself.
 - `POST /stt`: raw audio body (`Content-Type: audio/webm`, `audio/mp4`…) returns `{"text", "language"}`
 - `POST /tts`: `{"text": "..."}` returns MP3 audio. URLs and markup are removed before speaking. If it fails, the web app falls back to the browser's own voice
 

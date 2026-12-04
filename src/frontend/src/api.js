@@ -1,5 +1,8 @@
-// Slightly longer than the backend's LLM timeout, including its one retry.
-const CHAT_TIMEOUT_MS = 65_000
+// The answer streams: give up when nothing arrives for longer than the backend's
+// LLM timeout with its one retry (a tool step sends no event while it runs)…
+const CHAT_IDLE_TIMEOUT_MS = 65_000
+// …or when the whole answer takes longer than this.
+const CHAT_TIMEOUT_MS = 180_000
 // ElevenLabs calls time out after 30 s on the backend.
 const SPEECH_TIMEOUT_MS = 35_000
 
@@ -27,17 +30,58 @@ export async function getHealth() {
   return (await request('/health')).json()
 }
 
-export async function sendChat(messages) {
-  const response = await request(
-    '/chat',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages, conversation_id: conversationId }),
-    },
-    CHAT_TIMEOUT_MS,
-  )
-  return response.json()
+/**
+ * Asks the agent and reads its answer as it streams (Server-Sent Events).
+ * onEvent gets each event: tool_start, tool_end, delta, reset (see backend agent).
+ * Resolves with the final { reply, sources, mode, tool_calls }.
+ */
+export async function streamChat(messages, onEvent, signal) {
+  const idle = new AbortController()
+  let timer
+  const touch = () => {
+    clearTimeout(timer)
+    timer = setTimeout(
+      () => idle.abort(new DOMException('no answer from the server', 'TimeoutError')),
+      CHAT_IDLE_TIMEOUT_MS,
+    )
+  }
+  touch()
+  try {
+    const response = await request(
+      '/chat/stream',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages, conversation_id: conversationId }),
+        signal: AbortSignal.any([idle.signal, signal].filter(Boolean)),
+      },
+      CHAT_TIMEOUT_MS,
+    )
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) throw new Error('the answer stream ended early')
+      touch()
+      buffer += value
+      const blocks = buffer.split('\n\n')
+      buffer = blocks.pop()
+      for (const block of blocks) {
+        const data = block
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart())
+          .join('\n')
+        if (!data) continue
+        const event = JSON.parse(data)
+        if (event.type === 'done') return event
+        if (event.type === 'error') throw new Error('the server failed to answer')
+        onEvent(event)
+      }
+    }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Audio blob from MediaRecorder -> { text, language }. */

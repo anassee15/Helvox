@@ -12,12 +12,20 @@ Each request is one Langfuse trace that mirrors what the system does:
     │   └── swisstopo_geocode (tool): arguments and result, via Skilder
     ├── Step 2 · …  (+ guardrail when a tool call is recovered from text or retried)
     └── Step N · answer (chain): Apertus (generation), Answer check (guardrail)
+
+Every LLM call is streamed. `emit` gets the events the web app shows live:
+    {"type": "tool_start", "name", "arguments"}   a tool call starts
+    {"type": "tool_end", "name", "arguments", "ok"}
+    {"type": "delta", "text"}                     a piece of the answer
+    {"type": "reset"}                             drop the text shown so far: it
+                                                  was reasoning before a tool call
 """
 
 import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from langfuse import propagate_attributes
@@ -52,8 +60,16 @@ LEAKED_TOOL_SYNTAX = (TOOLS_PREFIX, "<tool_call>")
 LEAK_RETRIES = 2
 RETRY_TEMPERATURE = 0.5
 
+Emit = Callable[[dict], None]
 
-async def answer(messages: list[Message], conversation_id: str | None = None) -> ChatResponse:
+
+def _ignore(_: dict) -> None:
+    pass
+
+
+async def answer(
+    messages: list[Message], conversation_id: str | None = None, emit: Emit = _ignore
+) -> ChatResponse:
     langfuse = tracing.langfuse()
     with langfuse.start_as_current_observation(
         name="Helvox",
@@ -67,7 +83,7 @@ async def answer(messages: list[Message], conversation_id: str | None = None) ->
     ):
         with llm.track_usage() as usage:
             try:
-                response = await _answer(messages)
+                response = await _answer(messages, emit)
             except llm.LLMUnavailable as e:
                 _log_total(usage, failed=True)
                 root.update(level="ERROR", status_message=str(e), metadata={"usage": usage.as_dict()})
@@ -92,7 +108,7 @@ def _log_total(usage: llm.TokenUsage, failed: bool = False) -> None:
     )
 
 
-async def _answer(messages: list[Message]) -> ChatResponse:
+async def _answer(messages: list[Message], emit: Emit) -> ChatResponse:
     langfuse = tracing.langfuse()
     skilder_error = None
     if skilder.is_configured():
@@ -101,7 +117,7 @@ async def _answer(messages: list[Message]) -> ChatResponse:
         try:
             async with skilder.connect(summary) as toolbox:
                 with propagate_attributes(skills_available=[{"name": s} for s in toolbox.skills]):
-                    return await _tool_loop(messages, toolbox)
+                    return await _tool_loop(messages, toolbox, emit)
         except skilder.SkilderUnavailable as e:
             logger.warning("Skilder unavailable, answering without tools: %s", e)
             skilder_error = str(e)
@@ -114,7 +130,13 @@ async def _answer(messages: list[Message]) -> ChatResponse:
         **({"level": "WARNING", "status_message": f"Skilder unavailable: {skilder_error}"}
            if skilder_error else {}),
     ) as span:
-        reply = await asyncio.to_thread(llm.complete, PROMPT_NO_TOOLS, messages)
+        stream = _AnswerStream(emit)
+        message = await llm.stream(
+            [{"role": "system", "content": PROMPT_NO_TOOLS}, *(m.model_dump() for m in messages)],
+            temperature=0.2, on_text=stream.feed,
+        )
+        stream.flush()
+        reply = _final_text(message.content)
         span.update(output=reply)
     return ChatResponse(reply=reply, mode="llm")
 
@@ -153,7 +175,7 @@ async def _task_summary(messages: list[Message]) -> str:
     return summary
 
 
-async def _tool_loop(messages: list[Message], toolbox: skilder.Toolbox) -> ChatResponse:
+async def _tool_loop(messages: list[Message], toolbox: skilder.Toolbox, emit: Emit) -> ChatResponse:
     langfuse = tracing.langfuse()
     prompt: list[dict] = [
         {"role": "system", "content": PROMPT_WITH_TOOLS + "\n" + toolbox.instructions},
@@ -163,7 +185,7 @@ async def _tool_loop(messages: list[Message], toolbox: skilder.Toolbox) -> ChatR
     trace: list[ToolCall] = []
     for step in range(1, MAX_STEPS + 1):
         with langfuse.start_as_current_observation(name=f"Step {step}", as_type="chain") as span:
-            calls, text = await _next_step(prompt, toolbox, step)
+            calls, text = await _next_step(prompt, toolbox, step, emit)
             if not calls:
                 span.update(name=f"Step {step} · answer")
                 reply = _final_text(text)
@@ -180,9 +202,11 @@ async def _tool_loop(messages: list[Message], toolbox: skilder.Toolbox) -> ChatR
                 ],
             })
             for call_id, name, raw_args in calls:
+                emit({"type": "tool_start", "name": name, "arguments": raw_args})
                 result = await _run_tool(toolbox, known_tools, name, raw_args)
                 logger.info("tool %s(%s) -> %s", name, raw_args, result[:200])
                 trace.append(ToolCall(name=name, arguments=raw_args, ok=not result.startswith("ERROR")))
+                emit({"type": "tool_end", **trace[-1].model_dump()})
                 prompt.append({"role": "tool", "tool_call_id": call_id, "content": result})
             span.update(output=[c.model_dump() for c in trace[-len(calls):]])
 
@@ -213,24 +237,74 @@ async def _run_tool(toolbox: skilder.Toolbox, known: set[str], name: str, raw_ar
     return await toolbox.call(name, args)
 
 
+class _AnswerStream:
+    """Forwards a step's text as it streams, but never Apertus' raw tool-call syntax.
+
+    A step is either the answer, a tool call (`<|tools_prefix|>[...]`), or some
+    reasoning then a call; it is not known until the text is done. Text is sent
+    until a marker shows up, holding back a tail that could be a marker's start.
+    If the step turns out to be a tool call, discard() tells the web app to drop
+    what it showed.
+    """
+
+    def __init__(self, emit: Emit):
+        self.emit = emit
+        self.text = ""
+        self.sent = 0
+        self.blocked = False
+
+    def feed(self, piece: str) -> None:
+        self.text += piece
+        if self.blocked:
+            return
+        found = [i for i in map(self.text.find, LEAKED_TOOL_SYNTAX) if i >= 0]
+        if found:
+            self.blocked = True
+            self._send(min(found))
+        else:
+            held = max(
+                (k for m in LEAKED_TOOL_SYNTAX for k in range(1, len(m)) if self.text.endswith(m[:k])),
+                default=0,
+            )
+            self._send(len(self.text) - held)
+
+    def flush(self) -> None:
+        """The step is the answer: send the held-back tail."""
+        if not self.blocked:
+            self._send(len(self.text))
+
+    def discard(self) -> None:
+        if self.sent:
+            self.emit({"type": "reset"})
+
+    def _send(self, end: int) -> None:
+        if end > self.sent:
+            self.emit({"type": "delta", "text": self.text[self.sent:end]})
+            self.sent = end
+
+
 async def _next_step(
-    prompt: list[dict], toolbox: skilder.Toolbox, step: int
+    prompt: list[dict], toolbox: skilder.Toolbox, step: int, emit: Emit
 ) -> tuple[list[tuple[str, str, str]], str]:
     """Ask the model for its next step: tool calls (id, name, JSON args), or the answer text."""
     for attempt in range(1, 2 + LEAK_RETRIES):
         name = "Apertus" if attempt == 1 else f"Apertus · retry {attempt - 1}"
         # At temperature 0 the same prompt gives the same cut-off call again: retries vary it.
         temperature = 0 if attempt == 1 else RETRY_TEMPERATURE
-        # The OpenAI client is blocking: run it off the event loop.
-        message = await asyncio.to_thread(
-            llm.tool_step, prompt, toolbox.openai_tools, name, temperature
+        stream = _AnswerStream(emit)
+        message = await llm.stream(
+            prompt, toolbox.openai_tools, name, temperature, on_text=stream.feed
         )
-        calls = [(c.id, c.function.name, c.function.arguments or "{}") for c in message.tool_calls or []]
-        text = message.content or ""
+        calls, text = message.tool_calls, message.content
         if not calls:
             calls, text = _recover_calls(text, step)
-        if calls or TOOLS_PREFIX not in text:
+        if calls:
+            stream.discard()
             return calls, text
+        if TOOLS_PREFIX not in text:
+            stream.flush()
+            return calls, text
+        stream.discard()
         logger.warning("tool call cut off in the answer text, asking the model again")
         with tracing.langfuse().start_as_current_observation(
             name="Cut-off tool call → retry", as_type="guardrail",
@@ -242,12 +316,12 @@ async def _next_step(
 
 
 def _recover_calls(text: str, step: int) -> tuple[list[tuple[str, str, str]], str]:
-    """Tool calls Apertus wrote as text, which the provider did not parse.
+    """Tool calls in Apertus' raw syntax: `<|tools_prefix|>[{"tool_name": {args}}]`.
 
-    When Apertus writes some reasoning before its call, Infomaniak returns the
-    raw `<|tools_prefix|>[{"tool_name": {args}}]` in the content. The call is
-    usually well formed, so it is run rather than lost. Returns the calls and
-    the text before them.
+    The provider does not parse them when streaming, so this is how every call
+    is read. Sometimes Apertus writes some reasoning before its call (the prompt
+    asks it not to): that is traced as a guardrail warning. Returns the calls
+    and the text before them.
     """
     start = text.find(TOOLS_PREFIX)
     if start < 0:
@@ -263,15 +337,16 @@ def _recover_calls(text: str, step: int) -> tuple[list[tuple[str, str, str]], st
         if isinstance(item, dict) and len(item) == 1:
             (name, args), = item.items()
             calls.append((f"recovered-{step}-{i}", name, json.dumps(args, ensure_ascii=False)))
-    if calls:
-        logger.info("recovered %d tool call(s) from the answer text", len(calls))
+    reasoning = text[:start].strip()
+    if calls and reasoning:
+        logger.info("tool call after %d characters of reasoning", len(reasoning))
         with tracing.langfuse().start_as_current_observation(
-            name="Tool call recovered from text", as_type="guardrail",
-            input=text, output={"passed": True, "recovered": [n for _, n, _ in calls]},
-            level="WARNING", status_message="the provider did not parse the tool call",
+            name="Tool call after reasoning text", as_type="guardrail",
+            input=text, output={"passed": True, "calls": [n for _, n, _ in calls]},
+            level="WARNING", status_message="Apertus wrote text before its tool call",
         ):
             pass
-    return calls, text[:start].strip()
+    return calls, reasoning
 
 
 def _final_text(content: str | None) -> str:

@@ -1,5 +1,7 @@
 """FastAPI app. Run with: uv run uvicorn --app-dir src backend.api:app --reload"""
 
+import asyncio
+import json
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -7,6 +9,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 
 from backend import agent, llm, skilder, speech, tracing
 from backend.schemas import (
@@ -56,6 +59,45 @@ async def chat(request: ChatRequest) -> ChatResponse:
     except llm.LLMUnavailable as e:
         logger.warning("LLM unavailable: %s", e)
         return ChatResponse(reply=FALLBACK_REPLY, mode="fallback")
+
+
+@app.post("/chat/stream", response_class=StreamingResponse)
+async def chat_stream(request: ChatRequest) -> StreamingResponse:
+    """Same answer as /chat, as Server-Sent Events: the tool calls and the answer
+    text arrive as they happen (see agent.answer), then one "done" event carries
+    the ChatResponse. An unexpected failure ends with {"type": "error"}.
+    """
+    events: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def run() -> None:
+        try:
+            response = await agent.answer(request.messages, request.conversation_id, events.put_nowait)
+            events.put_nowait({"type": "done", **response.model_dump()})
+        except llm.LLMUnavailable as e:
+            logger.warning("LLM unavailable: %s", e)
+            fallback = ChatResponse(reply=FALLBACK_REPLY, mode="fallback")
+            events.put_nowait({"type": "done", **fallback.model_dump()})
+        except Exception:
+            logger.exception("chat stream failed")
+            events.put_nowait({"type": "error"})
+        finally:
+            events.put_nowait(None)  # end of stream
+
+    async def stream():
+        # The agent runs in its own task: the Skilder MCP session must open and close
+        # in one task, and a client that leaves cancels it here.
+        task = asyncio.create_task(run())
+        try:
+            while (event := await events.get()) is not None:
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        finally:
+            task.cancel()
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # A spoken question of a minute is well under this.

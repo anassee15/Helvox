@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getHealth, newConversation, sendChat, transcribe } from './api.js'
+import { getHealth, newConversation, streamChat, transcribe } from './api.js'
 import { Mic, Speaker, micSupported, speechLang } from './audio.js'
 import { Icon } from './icons.jsx'
 import VoiceMode from './VoiceMode.jsx'
@@ -47,6 +47,34 @@ function guessLanguage(text) {
   return 'fra'
 }
 
+/** Applies one streamed agent event to the answer being written. */
+function applyEvent(answer, event) {
+  switch (event.type) {
+    case 'delta':
+      return { ...answer, content: answer.content + event.text }
+    case 'reset':
+      // The text was the agent's reasoning before a tool call: it goes with that call.
+      return { ...answer, content: '', thought: answer.content.trim() }
+    case 'tool_start':
+      return {
+        ...answer,
+        thought: '',
+        toolCalls: [
+          ...answer.toolCalls,
+          { name: event.name, arguments: event.arguments, running: true, thought: answer.thought },
+        ],
+      }
+    case 'tool_end': {
+      const toolCalls = [...answer.toolCalls]
+      const i = toolCalls.findLastIndex((call) => call.running && call.name === event.name)
+      if (i >= 0) toolCalls[i] = { ...toolCalls[i], running: false, ok: event.ok }
+      return { ...answer, toolCalls }
+    }
+    default:
+      return answer
+  }
+}
+
 function Linkified({ text }) {
   return text.split(URL_PATTERN).map((part, i) =>
     i % 2 ? (
@@ -69,6 +97,7 @@ export default function App() {
   const [speakingIndex, setSpeakingIndex] = useState(null)
   const [speaker] = useState(() => new Speaker())
   const bottomRef = useRef(null)
+  const streamRef = useRef(null) // aborts the answer being streamed
 
   useEffect(() => {
     getHealth()
@@ -76,8 +105,10 @@ export default function App() {
       .catch(() => setHealth(null))
   }, [])
 
+  // Follow the answer as it streams, unless the user scrolled up to read.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const nearBottom = window.innerHeight + window.scrollY > document.body.scrollHeight - 240
+    if (nearBottom || !loading) bottomRef.current?.scrollIntoView({ block: 'end' })
   }, [messages, loading])
 
   const voiceAvailable = micSupported() && health?.speech_configured !== false
@@ -87,31 +118,50 @@ export default function App() {
     const content = text.trim()
     const userMessage = { role: 'user', content, via }
     const next = [...messages, userMessage]
-    setMessages(next)
+    const index = next.length
+    const draft = {
+      role: 'assistant',
+      content: '',
+      thought: '',
+      toolCalls: [],
+      streaming: true,
+      language: language ?? guessLanguage(content),
+    }
+    const updateAnswer = (change) =>
+      setMessages((current) => current.map((m, i) => (i === index ? change(m) : m)))
+    setMessages([...next, draft])
     setError(null)
     setLoading(true)
+    const controller = new AbortController()
+    streamRef.current = controller
     try {
       // Fallback notices are shown to the user but never sent back to the model.
       const history = next
         .filter((m) => m.mode !== 'fallback')
         .slice(-MAX_HISTORY)
         .map(({ role, content }) => ({ role, content: content.slice(0, MAX_LENGTH) }))
-      const { reply, sources, mode, tool_calls } = await sendChat(history)
-      const answer = {
-        role: 'assistant',
-        content: reply,
-        sources,
-        mode,
-        toolCalls: tool_calls,
-        language: language ?? guessLanguage(content),
-      }
-      setMessages([...next, answer])
+      const { reply, sources, mode, tool_calls } = await streamChat(
+        history,
+        (event) => updateAnswer((answer) => applyEvent(answer, event)),
+        controller.signal,
+      )
+      // The final reply replaces the streamed text (they differ if the answer check failed).
+      const answer = { role: 'assistant', content: reply, sources, mode, language: draft.language }
+      updateAnswer((streamed) => ({
+        ...answer,
+        // Keep the reasoning shown live next to each call.
+        toolCalls: tool_calls.map((call, i) => ({ ...call, thought: streamed.toolCalls[i]?.thought })),
+      }))
       return answer
     } catch (e) {
-      setMessages(messages) // drop the unanswered question
+      // A new conversation aborted this one: its messages are already gone.
+      if (!controller.signal.aborted) setMessages(messages) // drop the unanswered question
       throw e
     } finally {
-      setLoading(false)
+      if (streamRef.current === controller) {
+        streamRef.current = null
+        setLoading(false)
+      }
     }
   }
 
@@ -121,7 +171,8 @@ export default function App() {
     setInput('')
     try {
       await ask(content)
-    } catch {
+    } catch (e) {
+      if (e.name === 'AbortError') return // the user started a new conversation
       setInput(content) // put it back for a retry
       setError('Impossible de joindre le serveur. Vérifiez que le backend tourne.')
     }
@@ -147,6 +198,7 @@ export default function App() {
 
   function reset() {
     speaker.stop()
+    streamRef.current?.abort()
     newConversation()
     setMessages([])
     setInput('')
@@ -253,15 +305,6 @@ export default function App() {
                 />
               ),
             )}
-
-            {loading && (
-              <div className="msg assistant pending" aria-live="polite">
-                <span className="avatar">H</span>
-                <span className="thinking">
-                  Helvox consulte les sources officielles<span className="dots" />
-                </span>
-              </div>
-            )}
             <div ref={bottomRef} />
           </main>
 
@@ -300,29 +343,48 @@ function Answer({ message, speaking, onReadAloud }) {
     setTimeout(() => setCopied(false), 1500)
   }
 
+  const streaming = Boolean(message.streaming)
+
   return (
-    <div className={`msg assistant ${message.mode === 'fallback' ? 'fallback' : ''}`}>
+    <div
+      className={`msg assistant ${message.mode === 'fallback' ? 'fallback' : ''} ${streaming ? 'streaming' : ''}`}
+      aria-busy={streaming}
+    >
       <span className="avatar">H</span>
       <div className="answer">
         {tools.length > 0 && (
-          <details className="trace">
+          // Open while the agent works, so its steps can be watched live.
+          <details className="trace" open={streaming || undefined}>
             <summary>
               <Icon name="tool" size={14} /> {tools.length} appel{tools.length > 1 ? 's' : ''} d’outils
             </summary>
             <ol>
               {tools.map((call, i) => (
-                <li key={i} className={call.ok ? '' : 'failed'}>
-                  <code>{call.name}</code>
-                  <span className="args">{call.arguments}</span>
+                <li key={i} className={call.running ? 'running' : call.ok ? '' : 'failed'}>
+                  {call.thought && <p className="thought">{call.thought}</p>}
+                  <span className="call">
+                    <code>{call.name}</code>
+                    <span className="args">{call.arguments}</span>
+                    {call.running && <span className="dots" />}
+                  </span>
                 </li>
               ))}
             </ol>
           </details>
         )}
 
-        <p className="answer-text">
-          <Linkified text={message.content} />
-        </p>
+        {message.content ? (
+          <p className="answer-text">
+            <Linkified text={message.content} />
+            {streaming && <span className="caret" aria-hidden="true" />}
+          </p>
+        ) : (
+          streaming && (
+            <p className="answer-thinking" aria-live="polite">
+              Helvox consulte les sources officielles<span className="dots" />
+            </p>
+          )
+        )}
 
         {message.sources?.length > 0 && (
           <div className="sources">
@@ -334,28 +396,30 @@ function Answer({ message, speaking, onReadAloud }) {
           </div>
         )}
 
-        <div className="actions">
-          {onReadAloud && (
+        {!streaming && (
+          <div className="actions">
+            {onReadAloud && (
+              <button
+                type="button"
+                className={`icon-btn small ${speaking ? 'active' : ''}`}
+                onClick={onReadAloud}
+                aria-label={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
+                title={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
+              >
+                <Icon name={speaking ? 'stop' : 'speaker'} size={16} />
+              </button>
+            )}
             <button
               type="button"
-              className={`icon-btn small ${speaking ? 'active' : ''}`}
-              onClick={onReadAloud}
-              aria-label={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
-              title={speaking ? 'Arrêter la lecture' : 'Lire à voix haute'}
+              className="icon-btn small"
+              onClick={copy}
+              aria-label="Copier"
+              title="Copier"
             >
-              <Icon name={speaking ? 'stop' : 'speaker'} size={16} />
+              <Icon name={copied ? 'check' : 'copy'} size={16} />
             </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn small"
-            onClick={copy}
-            aria-label="Copier"
-            title="Copier"
-          >
-            <Icon name={copied ? 'check' : 'copy'} size={16} />
-          </button>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   )
