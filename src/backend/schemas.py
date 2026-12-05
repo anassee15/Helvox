@@ -1,6 +1,6 @@
 """Pydantic models for the HTTP API."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -46,12 +46,29 @@ class Source(BaseModel):
     url: str
 
 
+class AppView(BaseModel):
+    """An MCP Apps view to show the user: a Skilder card or App (see skilder.py).
+
+    The web app loads the page (`resource_uri`, via /apps/resource), renders it in a
+    sandboxed iframe and sends it the tool's input and result; the view's own tool
+    calls go through /apps/call with `session_id`.
+    """
+
+    resource_uri: str
+    tool: dict[str, Any]  # the tool's MCP listing: name, inputSchema, _meta
+    arguments: dict[str, Any]  # what the tool was called with
+    result: dict[str, Any]  # the MCP CallToolResult (content, structuredContent, _meta)
+    session_id: str  # the Skilder session the view continues
+    inline: bool  # shown in the answer (an App), else with its research step (a card)
+
+
 class ToolCall(BaseModel):
     """One tool call made by the agent, shown in the trace."""
 
     name: str
     arguments: str
     ok: bool
+    view: AppView | None = None
 
 
 class ChatResponse(BaseModel):
@@ -78,6 +95,14 @@ class HealthResponse(BaseModel):
 class TranscriptResponse(BaseModel):
     text: str
     language: str | None = None
+
+
+class ViewToolCall(BaseModel):
+    """A tool call made by an MCP Apps view (e.g. an App's button), for /apps/call."""
+
+    name: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    session_id: str = Field(min_length=1, max_length=128)
 
 
 class SpeakRequest(BaseModel):

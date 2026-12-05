@@ -1,14 +1,21 @@
 import { useState } from 'react'
+import AppViewSlot from './AppViewSlot.jsx'
 import { audienceTag } from './Audience.jsx'
 import { Mark } from './brand.jsx'
 import { Icon } from './icons.jsx'
 import Markdown from './Markdown.jsx'
 import { describeCall, idleLabel } from './steps.js'
 
-/** One assistant answer: the agent's steps, the text, its sources and actions. */
-export default function Answer({ message, speaking, onReadAloud, large = false }) {
+/**
+ * One assistant answer: the agent's steps, the text, the Skilder Apps it opened
+ * (MCP Apps views), its sources and actions. `onAppMessage(text)`: an App posts a
+ * message in the chat as the user (optional).
+ */
+export default function Answer({ message, speaking, onReadAloud, onAppMessage, large = false }) {
   const [copied, setCopied] = useState(false)
+  const [openCards, setOpenCards] = useState(() => new Set())
   const tools = message.toolCalls ?? []
+  const apps = tools.map((call, i) => [call, i]).filter(([call]) => call.view?.inline)
   const streaming = Boolean(message.streaming)
   const working = streaming && !message.content
 
@@ -42,6 +49,8 @@ export default function Answer({ message, speaking, onReadAloud, large = false }
               {tools.map((call, i) => {
                 const { label, detail } = describeCall(call.name, call.arguments)
                 const state = call.running ? 'running' : call.ok ? 'done' : 'failed'
+                const card = call.view && !call.view.inline
+                const cardOpen = card && openCards.has(i)
                 return (
                   <li key={i} className={state} title={`${call.name} ${call.arguments}`}>
                     <span className="step-mark" aria-hidden="true">
@@ -54,6 +63,27 @@ export default function Answer({ message, speaking, onReadAloud, large = false }
                       {state === 'running' && <span className="dots" />}
                       {state === 'failed' && <span className="step-detail"> (unavailable)</span>}
                     </span>
+                    {card && (
+                      <button
+                        type="button"
+                        className={`step-card-toggle ${cardOpen ? 'active' : ''}`}
+                        aria-expanded={cardOpen}
+                        onClick={() =>
+                          setOpenCards((open) => {
+                            const next = new Set(open)
+                            next.has(i) ? next.delete(i) : next.add(i)
+                            return next
+                          })
+                        }
+                      >
+                        {cardOpen ? 'Hide card' : 'Skilder card'}
+                      </button>
+                    )}
+                    {cardOpen && (
+                      <div className="step-card">
+                        <AppViewSlot view={call.view} title={label} />
+                      </div>
+                    )}
                   </li>
                 )
               })}
@@ -72,6 +102,10 @@ export default function Answer({ message, speaking, onReadAloud, large = false }
             </p>
           )
         )}
+
+        {apps.map(([call, i]) => (
+          <AppViewSlot key={`${i}-${call.view.resource_uri}`} view={call.view} onMessage={onAppMessage} title="Skilder App" />
+        ))}
 
         {message.sources?.length > 0 && (
           <div className="sources">

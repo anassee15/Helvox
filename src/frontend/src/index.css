@@ -1797,3 +1797,76 @@ button.side-account:hover {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* MCP Apps: a Skilder App or card, in a sandboxed iframe (McpAppView.jsx). */
+.app-view {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  transition: opacity 0.2s;
+}
+
+.app-view.borderless {
+  border-color: transparent;
+}
+
+.app-view.loading {
+  opacity: 0.5;
+}
+
+.app-view iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: dark;
+}
+
+.app-view-error {
+  margin: 0;
+  color: var(--mute);
+  font-size: 13px;
+}
+
+/* A research step with a Skilder card (a learned skill): the card opens below the step. */
+.trace li:has(.step-card) {
+  flex-wrap: wrap;
+}
+
+.step-card-toggle {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 7px;
+  background: none;
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.step-card-toggle:hover,
+.step-card-toggle.active {
+  border-color: var(--line-strong);
+  color: var(--ink-2);
+}
+
+.step-card {
+  flex-basis: 100%;
+  margin: 4px 0 6px;
+}
+
+.app-view-pending {
+  margin: 0;
+  color: var(--mute);
+  font-size: 13px;
+}
+
+.link-btn {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--ink-2);
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

@@ -161,3 +161,35 @@ export async function synthesize(text, { signal, turnId } = {}) {
   )
   return response.blob()
 }
+
+// MCP Apps: Skilder's views (an App, a learned skill's card) render in sandboxed iframes.
+// A page is about 0.8 MB and never changes for a URI: each is fetched once per page load.
+const VIEW_RESOURCE_TIMEOUT_MS = 20_000
+// The backend opens an MCP connection per call and Skilder answers within 45 s.
+const VIEW_CALL_TIMEOUT_MS = 50_000
+const viewPages = new Map()
+
+/** A view's page: { html, csp, permissions, prefers_border }. */
+export function getViewPage(uri) {
+  if (!viewPages.has(uri)) {
+    const page = request(`/apps/resource?uri=${encodeURIComponent(uri)}`, {}, VIEW_RESOURCE_TIMEOUT_MS)
+      .then((response) => response.json())
+    page.catch(() => viewPages.delete(uri)) // retried the next time a view needs it
+    viewPages.set(uri, page)
+  }
+  return viewPages.get(uri)
+}
+
+/** A tool call made by a view (an App's button) -> the MCP CallToolResult. */
+export async function callViewTool(name, args, sessionId) {
+  const response = await request(
+    '/apps/call',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, arguments: args ?? {}, session_id: sessionId }),
+    },
+    VIEW_CALL_TIMEOUT_MS,
+  )
+  return response.json()
+}

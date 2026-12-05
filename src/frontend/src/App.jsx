@@ -168,7 +168,7 @@ function applyEvent(answer, event) {
     case 'tool_end': {
       const toolCalls = [...answer.toolCalls]
       const i = toolCalls.findLastIndex((call) => call.running && call.name === event.name)
-      if (i >= 0) toolCalls[i] = { ...toolCalls[i], running: false, ok: event.ok }
+      if (i >= 0) toolCalls[i] = { ...toolCalls[i], running: false, ok: event.ok, view: event.view }
       return { ...answer, toolCalls }
     }
     default:
@@ -537,6 +537,7 @@ export default function App() {
                       message={message}
                       speaking={speakingIndex === i}
                       onReadAloud={voiceAvailable && !voiceOpen ? () => readAloud(i) : null}
+                      onAppMessage={sendTyped}
                     />
                   ),
                 )}

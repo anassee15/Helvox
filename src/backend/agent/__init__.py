@@ -19,7 +19,9 @@ A spoken turn adds its ElevenLabs calls to the same trace, under an
 
 Every LLM call is streamed. `emit` gets the events the web app shows live:
     {"type": "tool_start", "name", "arguments"}   a tool call starts
-    {"type": "tool_end", "name", "arguments", "ok"}
+    {"type": "tool_end", "name", "arguments", "ok", "view"}
+                                                  view: an MCP Apps view to show
+                                                  (schemas.AppView), or null
     {"type": "delta", "text"}                     a piece of the answer
     {"type": "reset"}                             drop the text shown so far: it
                                                   was reasoning before a tool call
@@ -37,7 +39,7 @@ from pathlib import Path
 from langfuse import propagate_attributes
 
 from backend import llm, skilder, tracing
-from backend.schemas import Audience, ChatResponse, Message, ToolCall, ToolStep
+from backend.schemas import AppView, Audience, ChatResponse, Message, ToolCall, ToolStep
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -63,6 +65,9 @@ TOOLS_PROMPT = _read("prompt_tools.md")
 MAX_TOKENS: dict[str, int] = {"citizen": 1200, "expert": 2000}
 NO_TOOLS_PROMPT = _read("prompt_no_tools.md")
 PROMPT_TASK_SUMMARY = (PROMPTS / "prompt_task_summary.md").read_text(encoding="utf-8")
+# Chooses the Skilder App to open for a request (see _choose_app).
+PROMPT_APP_CHOICE = _read("prompt_app_choice.md")
+OPEN_APP = "open_app"
 
 # The task summary is written from the user's latest requests only (the answers are long).
 SUMMARY_TURNS = 6
@@ -244,6 +249,7 @@ async def _tool_loop(
         {"role": "system", "content": _system_prompt(audience, toolbox.instructions)},
         *_history(messages),
     ]
+    await _open_app(messages, toolbox, emit, trace, steps, prompt)
     failures: dict[str, int] = {}  # tool -> failures in a row
     withdrawn: set[str] = set()
     for step in range(1, MAX_STEPS + 1):
@@ -268,9 +274,9 @@ async def _tool_loop(
             })
             for call_id, name, raw_args in calls:
                 emit({"type": "tool_start", "name": name, "arguments": raw_args})
-                result = await _run_tool(toolbox, known_tools, name, raw_args)
+                result, view = await _run_tool(toolbox, known_tools, name, raw_args)
                 logger.info("tool %s(%s) -> %s", name, raw_args, result[:200])
-                trace.append(ToolCall(name=name, arguments=raw_args, ok=not result.startswith("ERROR")))
+                trace.append(ToolCall(name=name, arguments=raw_args, ok=not result.startswith("ERROR"), view=view))
                 emit({"type": "tool_end", **trace[-1].model_dump()})
                 failures[name] = 0 if trace[-1].ok else failures.get(name, 0) + 1
                 if failures[name] >= MAX_FAILURES_IN_A_ROW and name in known_tools:
@@ -289,6 +295,59 @@ async def _tool_loop(
             span.update(output=[c.model_dump() for c in trace[-len(calls):]])
 
     raise llm.LLMUnavailable(f"no final answer after {MAX_STEPS} tool steps")
+
+
+async def _choose_app(messages: list[Message], apps: list[str]) -> str | None:
+    """The Skilder App that helps with the latest request, or None.
+
+    Apertus did not call open_app by itself: 0 of 3 questions on financing or
+    solar panels (measured 2026-12-05), and a prompt rule asking it to broke its
+    tool calls on the parcel question. So a separate short call chooses, like
+    _task_summary, and the backend opens the App (see _open_app).
+    """
+    request = next((m.content for m in reversed(messages) if m.role == "user"), "")
+    try:
+        text = await asyncio.to_thread(
+            llm.complete, PROMPT_APP_CHOICE.replace("{apps}", "\n".join(f"- {a}" for a in apps)),
+            [Message(role="user", content=request[:SUMMARY_TURN_CHARS * 2])],
+            "Apertus · App choice", temperature=0, max_tokens=20,
+        )
+    except llm.LLMUnavailable as e:
+        logger.warning("App choice unavailable: %s", e)
+        return None
+    answer = text.strip().strip('"“”«».` ').lower()
+    return next((a for a in apps if a.lower() == answer), None)
+
+
+async def _open_app(
+    messages: list[Message], toolbox: skilder.Toolbox, emit: Emit,
+    trace: list[ToolCall], steps: list[ToolStep], prompt: list[dict],
+) -> None:
+    """Open the Skilder App the request needs, as a first tool call the model sees.
+
+    Not twice in a conversation: an App an earlier answer opened stays above.
+    """
+    if not toolbox.apps:
+        return
+    app = await _choose_app(messages, toolbox.apps)
+    opened = {
+        json.loads(s.arguments).get("name") for m in messages for s in m.tool_steps
+        if s.name == OPEN_APP and s.arguments.startswith("{")
+    }
+    if app is None or app in opened:
+        return
+    args = json.dumps({"name": app}, ensure_ascii=False)
+    emit({"type": "tool_start", "name": OPEN_APP, "arguments": args})
+    result, view = await toolbox.call(OPEN_APP, {"name": app})
+    trace.append(ToolCall(name=OPEN_APP, arguments=args, ok=not result.startswith("ERROR"), view=view))
+    emit({"type": "tool_end", **trace[-1].model_dump()})
+    if not trace[-1].ok:
+        return
+    steps.append(ToolStep(name=OPEN_APP, arguments=args, result=_shorten(result)))
+    prompt.append({"role": "assistant", "content": None, "tool_calls": [
+        {"id": "app-0", "type": "function", "function": {"name": OPEN_APP, "arguments": args}}
+    ]})
+    prompt.append({"role": "tool", "tool_call_id": "app-0", "content": result})
 
 
 def _history(messages: list[Message]) -> list[dict]:
@@ -346,21 +405,24 @@ class _Communes:
                 continue
             args = json.dumps({"commune": name, "skill": skill}, ensure_ascii=False)
             self.emit({"type": "tool_start", "name": LOAD_COMMUNE, "arguments": args})
+            view = None
             try:
-                await self.toolbox.learn_skill(skill)
+                view = await self.toolbox.learn_skill(skill)
                 ok = True
                 notes.append(f'The plot is in {name}: the skill "{skill}" is now learned, follow its instructions.')
             except skilder.SkilderUnavailable as e:
                 logger.warning("could not learn the skill of %s: %s", name, e)
                 ok = False
                 notes.append(f"The rules of the commune of {name} could not be loaded.")
-            self.trace.append(ToolCall(name=LOAD_COMMUNE, arguments=args, ok=ok))
+            self.trace.append(ToolCall(name=LOAD_COMMUNE, arguments=args, ok=ok, view=view))
             self.emit({"type": "tool_end", **self.trace[-1].model_dump()})
         return " ".join(notes)
 
 
-async def _run_tool(toolbox: skilder.Toolbox, known: set[str], name: str, raw_args: str) -> str:
-    """Run one tool call; bad calls are answered with an error the model can read."""
+async def _run_tool(
+    toolbox: skilder.Toolbox, known: set[str], name: str, raw_args: str
+) -> tuple[str, AppView | None]:
+    """Run one tool call: (result, MCP Apps view). Bad calls get an error the model can read."""
     error = None
     args: dict = {}
     if name not in known:
@@ -379,7 +441,7 @@ async def _run_tool(toolbox: skilder.Toolbox, known: set[str], name: str, raw_ar
             output={"passed": False, "reason": error},
             level="ERROR", status_message=error,
         ):
-            return error
+            return error, None
     return await toolbox.call(name, args)
 
 

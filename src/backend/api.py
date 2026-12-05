@@ -18,6 +18,7 @@ from backend.schemas import (
     HealthResponse,
     SpeakRequest,
     TranscriptResponse,
+    ViewToolCall,
 )
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
@@ -124,6 +125,31 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# MCP Apps: the web app renders Skilder's views (cards, Apps) in sandboxed iframes.
+# Each request opens its own MCP connection: a Skilder session id outlives the chat
+# request that created it, so an App keeps working after the answer.
+@app.get("/apps/resource", dependencies=SIGNED_IN)
+async def app_resource(uri: str) -> dict:
+    """A view's HTML page and its declared CSP and permissions."""
+    try:
+        return await skilder.read_ui_resource(uri)
+    except skilder.SkilderUnavailable as e:
+        logger.warning("MCP Apps resource unavailable: %s", e)
+        raise HTTPException(502, "view unavailable") from e
+
+
+@app.post("/apps/call", dependencies=SIGNED_IN)
+async def app_call(body: ViewToolCall) -> dict:
+    """A tool call from a view (an App's button): the MCP CallToolResult."""
+    try:
+        return await skilder.call_from_view(body.name, body.arguments, body.session_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+    except skilder.SkilderUnavailable as e:
+        logger.warning("MCP Apps tool call failed: %s", e)
+        raise HTTPException(502, "tool call failed") from e
 
 
 # A spoken question of a minute is well under this.
