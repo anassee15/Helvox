@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "swisstopo": {
+      "command": "uvx",
+      "args": [
+        "swisstopo-mcp"
+      ]
+    }
+  }
+}

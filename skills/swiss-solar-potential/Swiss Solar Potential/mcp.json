@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "swiss-housing": {
+      "command": "uvx",
+      "args": [
+        "swiss-housing-mcp"
+      ]
+    },
+    "swisstopo": {
+      "command": "uvx",
+      "args": [
+        "swisstopo-mcp"
+      ]
+    }
+  }
+}

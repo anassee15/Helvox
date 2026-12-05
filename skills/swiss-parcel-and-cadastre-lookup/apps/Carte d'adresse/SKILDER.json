@@ -1,0 +1,4 @@
+{
+  "name": "Carte d'adresse",
+  "description": "Recherche une adresse en Suisse et l'affiche sur deux cartes : la Suisse entière (frontière, cantons, lacs) avec l'emprise, et une vue locale zoomable en coordonnées LV95 avec le point d'adresse officiel, la parcelle (numéro, EGRID) et la commune. Donne aussi LV95 et WGS84. Le bouton « Utiliser cette adresse » transmet le résultat à l'agent. Args : --address \"<adresse>\" (recherche lancée à l'ouverture)."
+}

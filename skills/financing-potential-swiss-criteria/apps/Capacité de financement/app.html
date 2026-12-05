@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<style>
+header { margin-bottom: var(--skilder-space-4); }
+header h1 { font-family: var(--skilder-font-heading); font-size: var(--skilder-size-title); font-weight: 650; margin: 0; }
+header p { margin: var(--skilder-space-1) 0 0; color: var(--skilder-text-secondary); font-size: var(--skilder-size-meta); }
+h2 { font-family: var(--skilder-font-heading); font-size: var(--skilder-size-body); font-weight: 650; margin: 0 0 var(--skilder-space-3); }
+.section-label { font-size: var(--skilder-size-label); text-transform: uppercase; letter-spacing: 0.06em; color: var(--skilder-text-secondary); margin: 0; }
+.fields-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--skilder-space-3); }
+.hero-row { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: var(--skilder-space-4); }
+.hero-side { display: flex; flex-direction: column; gap: var(--skilder-space-2); align-items: flex-start; }
+.hero { font-family: var(--skilder-font-heading); font-size: var(--skilder-size-hero); line-height: 1.1; margin: var(--skilder-space-1) 0 0; }
+.apport-line { margin: var(--skilder-space-3) 0 0; }
+.zone-block { margin-top: var(--skilder-space-5); padding-top: 24px; }
+.zone-head { display: flex; align-items: baseline; gap: var(--skilder-space-2); flex-wrap: wrap; margin-bottom: var(--skilder-space-2); }
+.zone-head .sk-badge { margin-left: auto; }
+.zone-bar { position: relative; display: flex; height: 26px; border: 1px solid var(--skilder-border); border-radius: var(--skilder-radius); }
+.zone-seg { height: 100%; }
+.seg-ok { background: var(--skilder-success-soft); }
+.seg-warn { background: var(--skilder-warn-soft); border-left: 2px solid var(--skilder-warn-edge); }
+.seg-danger { background: var(--skilder-danger-soft); border-left: 2px solid var(--skilder-danger-edge); }
+.zone-bar > .seg-ok:first-child { border-top-left-radius: calc(var(--skilder-radius) - 1px); border-bottom-left-radius: calc(var(--skilder-radius) - 1px); }
+.zone-bar > .seg-danger:last-child { border-top-right-radius: calc(var(--skilder-radius) - 1px); border-bottom-right-radius: calc(var(--skilder-radius) - 1px); }
+.zone-marker { position: absolute; top: -7px; bottom: -7px; width: 3px; background: var(--skilder-text); border-radius: 2px; z-index: 1; }
+.zone-marker .mlabel { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: var(--skilder-size-meta); background: var(--skilder-bg); border: 1px solid var(--skilder-border); border-radius: var(--skilder-radius); padding: 1px 6px; }
+.legend { display: flex; gap: var(--skilder-space-4); flex-wrap: wrap; align-items: center; margin-top: var(--skilder-space-5); padding-top: var(--skilder-space-3); border-top: 1px solid var(--skilder-border); font-size: var(--skilder-size-meta); color: var(--skilder-text-secondary); }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: var(--skilder-space-1); }
+.dot-ok { background: var(--skilder-success); }
+.dot-warn { background: var(--skilder-warn); }
+.dot-danger { background: var(--skilder-danger); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zones de financement</h1>
+  <p>Charge financière (5 %) ≤ ⅓ du revenu · avance ≤ 80 % du prix</p>
+</header>
+
+<section class="sk-card">
+  <h2>Données</h2>
+  <div class="fields-grid">
+    <label class="sk-field">Revenu annuel brut (CHF)<input id="revenu" type="number" min="0" step="1000" inputmode="decimal"></label>
+    <label class="sk-field">Prix global du bien (CHF)<input id="prix" type="number" min="0" step="10000" inputmode="decimal"></label>
+    <label class="sk-field">Dette envisagée (CHF)<input id="dette" type="number" min="0" step="10000" inputmode="decimal"><span class="sk-muted">Optionnel — la situe dans les zones</span></label>
+  </div>
+</section>
+
+<section class="sk-card" id="resultCard" hidden>
+  <div class="hero-row">
+    <div>
+      <p class="section-label">Potentiel de financement</p>
+      <p class="hero" id="potentiel">—</p>
+    </div>
+    <div class="hero-side">
+      <p class="section-label">Contrainte limitante</p>
+      <span class="sk-badge" id="limitante">—</span>
+    </div>
+  </div>
+  <p class="sk-muted apport-line" id="apportLine">Apport minimal (20 %) : —</p>
+  <p id="depassement" class="sk-status sk-error" hidden></p>
+</section>
+
+<section class="sk-card" id="zonesCard" hidden>
+  <h2>Les zones</h2>
+
+  <div class="zone-block">
+    <div class="zone-head">
+      <strong>Effort — plaf. <span id="effortCap">—</span></strong>
+      <span class="sk-badge" id="effortBadge"></span>
+    </div>
+    <div class="zone-bar">
+      <div class="zone-seg seg-ok" style="width:66.667%"></div>
+      <div class="zone-seg seg-warn" style="width:16.667%"></div>
+      <div class="zone-seg seg-danger" style="width:16.666%"></div>
+      <div class="zone-marker" id="effortMarker" hidden><span class="mlabel" id="effortMarkerLabel"></span></div>
+    </div>
+  </div>
+
+  <div class="zone-block">
+    <div class="zone-head">
+      <strong>Garantie — plaf. 80 % du prix</strong>
+      <span class="sk-badge" id="garantieBadge"></span>
+    </div>
+    <div class="zone-bar">
+      <div class="zone-seg seg-ok" style="width:65%"></div>
+      <div class="zone-seg seg-warn" style="width:15%"></div>
+      <div class="zone-seg seg-danger" style="width:20%"></div>
+      <div class="zone-marker" id="gMarker" hidden><span class="mlabel" id="gMarkerLabel"></span></div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><span class="dot dot-ok"></span>confortable</span>
+    <span><span class="dot dot-warn"></span>proche du plafond</span>
+    <span><span class="dot dot-danger"></span>au-delà du plafond</span>
+  </div>
+</section>
+
+<p id="empty" class="sk-state">Saisissez un revenu annuel et un prix global (CHF) pour visualiser les zones.</p>
+
+<footer class="sk-footer">
+  <span>Résultat indicatif — ne remplace ni l'analyse de la banque ni une décision officielle FINMA.</span>
+  <button id="reset">Effacer</button>
+</footer>
+
+<script type="module">
+import { ready } from '@skilder-ai/app-sdk';
+
+const { args } = await ready;
+const $ = (id) => document.getElementById(id);
+const el = {
+  revenu: $('revenu'), prix: $('prix'), dette: $('dette'),
+  empty: $('empty'), result: $('resultCard'), zones: $('zonesCard'),
+  potentiel: $('potentiel'), limitante: $('limitante'), apportLine: $('apportLine'),
+  depassement: $('depassement'),
+  effortCap: $('effortCap'), effortBadge: $('effortBadge'), effortMarker: $('effortMarker'), effortLabel: $('effortMarkerLabel'),
+  garantieBadge: $('garantieBadge'), gMarker: $('gMarker'), gLabel: $('gMarkerLabel'),
+};
+
+const TAUX = 0.05;
+const fmtCHF = new Intl.NumberFormat('fr-CH', { style: 'currency', currency: 'CHF', maximumFractionDigits: 0 });
+
+// Arguments de l'app (non fiables : appliqués seulement s'ils sont valides).
+const argNum = (flag) => {
+  const i = args.indexOf(flag);
+  if (i >= 0 && i + 1 < args.length) {
+    const v = Number(args[i + 1].replace(',', '.'));
+    if (Number.isFinite(v) && v > 0) return v;
+  }
+  return null;
+};
+const pre = { revenu: argNum('--revenu'), prix: argNum('--prix'), dette: argNum('--dette') };
+if (pre.revenu) el.revenu.value = pre.revenu;
+if (pre.prix) el.prix.value = pre.prix;
+if (pre.dette) el.dette.value = pre.dette;
+
+const badge = (node, tone, text) => { node.className = 'sk-badge' + (tone ? ' ' + tone : ''); node.textContent = text; };
+
+function render() {
+  const revenu = Number(el.revenu.value);
+  const prix = Number(el.prix.value);
+  const dette = el.dette.value === '' ? null : Number(el.dette.value);
+  const ok = Number.isFinite(revenu) && revenu > 0 && Number.isFinite(prix) && prix > 0;
+
+  if (!ok) {
+    el.empty.hidden = false;
+    el.result.hidden = true;
+    el.zones.hidden = true;
+    return;
+  }
+  el.empty.hidden = true;
+
+  const capEffort = Math.floor(revenu / 3 / TAUX);
+  const avanceMax = Math.floor(prix * 0.8);
+  const potentiel = Math.min(capEffort, avanceMax);
+  const d = Number.isFinite(dette) && dette >= 0 ? dette : null;
+
+  el.potentiel.textContent = fmtCHF.format(potentiel);
+  badge(el.limitante, '', capEffort < avanceMax ? 'Effort — charge financière' : avanceMax < capEffort ? 'Garantie — avance max 80 %' : 'Les deux contraintes');
+  el.apportLine.textContent = 'Apport minimal (20 %) : ' + fmtCHF.format(prix - avanceMax);
+
+  if (d != null && d > potentiel) {
+    el.depassement.hidden = false;
+    el.depassement.textContent = 'La dette dépasse le potentiel de ' + fmtCHF.format(d - potentiel) + '. Pour rester conforme : réduire à ' + fmtCHF.format(potentiel) + '.';
+  } else {
+    el.depassement.hidden = true;
+  }
+
+  // Barre effort : échelle 0 → 120 % du plafond ; zones 0–80 / 80–100 / 100–120 %.
+  el.effortCap.textContent = fmtCHF.format(capEffort);
+  if (d != null) {
+    el.effortMarker.style.left = (Math.min(d / (capEffort * 1.2), 1) * 100) + '%';
+    el.effortMarker.hidden = false;
+    el.effortLabel.textContent = fmtCHF.format(d);
+    const q = d / capEffort;
+    badge(el.effortBadge, q <= 0.8 ? 'sk-ok' : q <= 1 ? 'sk-warn' : 'sk-error', q <= 0.8 ? 'Confortable' : q <= 1 ? 'Proche du plafond' : 'Dépassement');
+  } else {
+    el.effortMarker.hidden = true;
+    badge(el.effortBadge, '', 'Aucune dette saisie');
+  }
+
+  // Barre garantie : échelle 0 → 100 % du prix ; zones 0–65 / 65–80 / 80–100 %.
+  if (d != null) {
+    el.gMarker.style.left = (Math.min(d / prix, 1) * 100) + '%';
+    el.gMarker.hidden = false;
+    el.gLabel.textContent = fmtCHF.format(d);
+    const q = d / prix;
+    badge(el.garantieBadge, q <= 0.65 ? 'sk-ok' : q <= 0.8 ? 'sk-warn' : 'sk-error', q <= 0.65 ? 'Confortable' : q <= 0.8 ? 'Proche du plafond' : 'Au-dessus de 80 %');
+  } else {
+    el.gMarker.hidden = true;
+    badge(el.garantieBadge, '', 'Aucune dette saisie');
+  }
+
+  el.result.hidden = false;
+  el.zones.hidden = false;
+}
+
+for (const i of [el.revenu, el.prix, el.dette]) i.addEventListener('input', render);
+$('reset').addEventListener('click', () => {
+  el.revenu.value = '';
+  el.prix.value = '';
+  el.dette.value = '';
+  render();
+});
+render();
+</script>
+</body>
+</html>

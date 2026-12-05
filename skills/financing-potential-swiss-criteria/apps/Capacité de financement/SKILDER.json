@@ -1,0 +1,4 @@
+{
+  "name": "Capacité de financement",
+  "description": "Calculateur simple de la capacité de financement (critères suisses, taux 5 %) : revenu annuel, prix global, dette envisagée. Deux barres en zones colorées (effort : charge ≤ ⅓ du revenu ; garantie : avance ≤ 80 % du prix), potentiel de financement et contrainte limitante. Args : --revenu, --prix, --dette."
+}

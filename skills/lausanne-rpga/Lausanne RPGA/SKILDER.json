@@ -1,0 +1,18 @@
+{
+  "descriptions": {
+    "data/articles.json": "Index of all 161 RPGA articles (num, title, titre, chapitre, reference file, cleaned text). Read by pga_lookup.ts.",
+    "references/01-dispositions-generales-et-formalites.md": "Titres I–II (Art. 1–14): purpose, planning instruments, PGA plans, permit dossier, gabarits, enquête publique, fees, construction sites.",
+    "references/02-definitions-et-methodes-de-calcul.md": "Titre III ch. 3.1–3.2 (Art. 15–32): ordre contigu/non contigu, IUS, length, natural ground, façade height, reference level, roof gabarit, projections, dormers.",
+    "references/03-securite-salubrite-et-domaine-public.md": "Titre III ch. 3.3–3.4 (Art. 33–49): direct view, courtyards, fire access, flues; building lines, public domain, encroachments, anchors.",
+    "references/04-espaces-verts-arbres-stationnement.md": "Titre III ch. 3.5–3.7 (Art. 50–68) and Annexe 1: green spaces, playgrounds, trees and felling, parking places and ratios.",
+    "references/05-esthetique-bruit-commerces-derogations.md": "Titre III ch. 3.8–3.11 (Art. 69–81): integration, heritage, noise, ground-floor shops, petrol stations, exemptions, underground constructions.",
+    "references/06-zones-centre-historique-et-urbaine.md": "Titre IV (Art. 82–103): list of zones, Centre historique, Zone urbaine.",
+    "references/07-zones-mixtes.md": "Titre IV (Art. 104–126): zones mixtes of high, medium and low density.",
+    "references/08-zones-speciales.md": "Titre IV (Art. 127–154a): public-utility, railway, parks, sports, lake shore, forest and protected natural zones.",
+    "references/09-plans-speciaux-dispositions-finales-annexes.md": "Titres V–VI (Art. 155–160): special plans, abrogations, approvals and amendments, list of figures, Annexes 2–4 (old RPE/RC to RPGA correspondence).",
+    "references/10-tableau-des-zones.md": "INDEX ONLY: which articles govern each zone (height, length, distances, IUS, roof). Use it to find articles, never to answer; derived values are marked.",
+    "references/11-glossaire.md": "Glossary of RPGA terms: attique, avant-corps, comble, corniche, COS, CUS/IUS, limite des constructions, terrain naturel and more.",
+    "pga_lookup.ts": "Navigator over data/articles.json: article <num…> | search \"<mots>\" [--zone <zone>] | zone <zone> | hypotheses \"<mots>\" (zone inconnue) | toc. Refuse les codes ARE (11…) avec la marche à suivre.",
+    "references/00-rpga-texte-integral.md": "PRIMARY SOURCE: the complete RPGA, Art. 1 to 160 in order, plus Annexe 1 and approvals. Read it for any substantive answer so cross-references stay in view."
+  }
+}
