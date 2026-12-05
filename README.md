@@ -175,6 +175,7 @@ An administration cannot send its residents' identity, address, family situation
 |---|---|---|
 | **Language model** | [Apertus](https://www.swiss-ai.org/apertus), the open-weight LLM of the Swiss AI Initiative (EPFL, ETH Zurich, CSCS) | Open weights, open training data, auditable. An administration can host it itself. |
 | **Inference** | [Infomaniak](https://www.infomaniak.com) (Swiss cloud, data centres in Switzerland) or [Public AI](https://publicai.co); any OpenAI-compatible host, including self-hosted | Public-interest infrastructure, no vendor lock-in: switching host is one environment variable. |
+| **Capability orchestration** | [Skilder](https://skilder.ai): installable on-premise, or in its cloud version hosted at Infomaniak in Switzerland | The departments' plugins (skills, connectors to their systems, permissions) stay on infrastructure the administration chooses: its own servers or a Swiss cloud. |
 | **Identity** | [AGOV](https://www.agov.admin.ch), the Confederation's login service | Residents sign in with their federal account. Their identity stays on the backend and is never sent to the model, speech or tracing. |
 | **Data** | swisstopo / geo.admin.ch, cadastre, communal regulations | Official open data only, and every answer cites it. |
 | **Languages** | Apertus is trained on 1,000+ languages, including Swiss German and Romansh | French, German, Italian and Romansh by default, for every resident. |
