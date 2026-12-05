@@ -165,7 +165,7 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
         const answer = await askRef.current(s.question, s.language, turnId)
         if (s.closed || s.phase !== 'thinking') return // muted meanwhile: show the answer, don't speak
         go('speaking')
-        s.spoken.end(answer.content).forEach((part) => s.speech.add(part))
+        s.spoken.end(answer.raw ?? answer.content).forEach((part) => s.speech.add(part))
         const voice = await s.speech.end()
         if (voice === 'browser') setNotice('ElevenLabs voice unavailable: the answer is read by the browser’s voice.')
         if (voice === 'none') setNotice('This browser cannot play audio: the answer is shown above.')
@@ -232,11 +232,11 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
     const calls = answer.toolCalls ?? []
     if (calls.length > s.stepsSeen) {
       s.stepsSeen = calls.length
-      const step = !answer.content && s.speech.pending === 0 && stepPhrase(calls.at(-1), s.language)
+      const step = !answer.raw && s.speech.pending === 0 && stepPhrase(calls.at(-1), s.language)
       if (step && step !== s.lastStep) s.speech.add(step, { cache: true })
       s.lastStep = step || s.lastStep
     }
-    if (answer.streaming) s.spoken.next(answer.content).forEach((part) => s.speech.add(part))
+    if (answer.streaming) s.spoken.next(answer.raw ?? '').forEach((part) => s.speech.add(part))
   }, [turn])
 
   // The page underneath must not scroll behind the voice screen.

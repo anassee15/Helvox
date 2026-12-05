@@ -106,8 +106,53 @@ export function stepPhrase(call, language) {
   return step ? phrase(STEPS[step], language) : null
 }
 
-// A written answer can take minutes to read aloud (lists of articles, distances): voice
-// mode says its opening sentences and the closing disclaimer, the screen shows the rest.
+// In voice mode the agent starts its answer with a summary for the ear, between <voice> and
+// </voice> (backend/agent/prompt_voice.md): the conclusion, every important remark, the
+// next step and the disclaimer. It is said, and hidden on screen.
+const VOICE_OPEN = /<\s*voice\s*>/i
+const VOICE_CLOSE = /<\s*\/\s*voice\s*>/i
+const VOICE_MAX_CHARS = 1200 // about 100 words asked; a runaway summary is cut here
+
+/**
+ * Splits an answer, complete or still streaming, into its spoken summary (null if it has
+ * none), whether that summary is complete, and the text to show. A summary left open ends
+ * at its first blank line.
+ */
+export function splitVoice(text) {
+  const open = text.match(VOICE_OPEN)
+  if (!open) {
+    // The first characters of a summary being written are not shown.
+    const head = text.trimStart().toLowerCase()
+    return { spoken: null, closed: false, shown: head && '<voice>'.startsWith(head) ? '' : text }
+  }
+  const start = open.index + open[0].length
+  const after = text.slice(start)
+  const close = after.match(VOICE_CLOSE)
+  let end = after.length
+  let resume = text.length
+  let closed = Boolean(close)
+  if (close) {
+    end = close.index
+    resume = start + close.index + close[0].length
+  } else {
+    const body = Math.max(after.search(/\S/), 0)
+    const gap = after.slice(body).search(/\n\s*\n/)
+    if (gap >= 0) {
+      end = body + gap
+      resume = start + end
+      closed = true
+    }
+  }
+  return {
+    spoken: after.slice(0, end).trim(),
+    closed,
+    shown: (text.slice(0, open.index) + text.slice(resume)).trim(),
+  }
+}
+
+// Without a summary: a written answer can take minutes to read aloud (lists of articles,
+// distances), so voice mode says its opening sentences and the closing disclaimer, the
+// screen shows the rest.
 const SPOKEN_MAX_CHARS = 450
 const CLOSING_MAX_CHARS = 320
 // Lists, tables and headings stay on screen.
@@ -128,9 +173,14 @@ export class SpokenAnswer {
     this.full = false // the spoken budget is used up…
     this.fullAt = 0 // …at this position in the answer
     this.skipped = false // something was left for the screen
+    this.voice = null // the spoken summary, once the answer has one…
+    this.voiceRead = 0 // …and how much of it is already said
   }
 
   next(text) {
+    const { spoken, closed, shown } = splitVoice(text)
+    if (spoken !== null && !this.said) return this.#summary(spoken, closed)
+    if (spoken === null && !shown) return [] // a summary may be starting
     if (!text.startsWith(this.read)) this.read = '' // the stream started over
     const rest = text.slice(this.read.length)
     // Complete lines, then the complete sentences of the line being written.
@@ -141,6 +191,10 @@ export class SpokenAnswer {
   }
 
   end(text) {
+    const { spoken } = splitVoice(text)
+    // The summary carries the important remarks and the disclaimer: say it, even after
+    // opening sentences if it came late, rather than the closing paragraph.
+    if (spoken) return [...this.#summary(spoken, true), phrase(SEE_SCREEN, this.language)]
     if (!text.startsWith(this.read)) this.read = ''
     const rest = text.slice(this.read.length)
     const parts = this.#take(rest)
@@ -153,6 +207,17 @@ export class SpokenAnswer {
         ? speechText(closing)
         : ''
     return [...parts, phrase(SEE_SCREEN, this.language), unsaid].filter(Boolean)
+  }
+
+  // The summary's complete sentences not yet said (all of it once `done`).
+  #summary(spoken, done) {
+    if (this.voice === null || !spoken.startsWith(this.voice.slice(0, this.voiceRead))) this.voiceRead = 0
+    this.voice = spoken
+    const rest = spoken.slice(this.voiceRead, VOICE_MAX_CHARS)
+    const ready = done ? rest : (rest.match(SENTENCE_END)?.[0] ?? '')
+    this.voiceRead += ready.length
+    const text = speechText(ready).replace(/\s+/g, ' ')
+    return (text.match(SENTENCES) ?? []).map((sentence) => sentence.trim()).filter(Boolean)
   }
 
   #take(chunk) {

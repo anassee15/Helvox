@@ -19,6 +19,7 @@ import { Icon } from './icons.jsx'
 import Sidebar from './Sidebar.jsx'
 import SignIn from './SignIn.jsx'
 import { speechText } from './speechText.js'
+import { splitVoice } from './voiceSpeech.js'
 import VoiceMode from './VoiceMode.jsx'
 
 // Example questions on the welcome screen: the demo scenarios (scripts/eval_demo.py), one
@@ -96,10 +97,13 @@ function guessLanguage(text) {
 /** Applies one streamed agent event to the answer being written. */
 function applyEvent(answer, event) {
   switch (event.type) {
-    case 'delta':
-      return { ...answer, content: answer.content + event.text }
+    case 'delta': {
+      // `raw` is the text as written, with the spoken summary of voice mode; `content` is shown.
+      const raw = (answer.raw ?? '') + event.text
+      return { ...answer, raw, content: splitVoice(raw).shown }
+    }
     case 'reset': // the text was reasoning before a tool call, not the answer
-      return { ...answer, content: '' }
+      return { ...answer, raw: '', content: '' }
     case 'tool_start':
       return {
         ...answer,
@@ -252,14 +256,17 @@ export default function App() {
           ...(toolSteps?.length && { tool_steps: toolSteps }),
         }))
       const { reply, sources, mode, tool_calls, tool_steps } = await streamChat(
-        { messages: history, model, turnId, audience },
+        { messages: history, model, turnId, audience, voice: via === 'voice' },
         (event) => updateAnswer((answer) => applyEvent(answer, event)),
         controller.signal,
       )
       // The final reply replaces the streamed text (they differ if the answer check failed).
+      // Its spoken summary is kept apart: said aloud, not shown, not sent back to the model.
+      const { spoken, shown } = splitVoice(reply)
       const answer = {
         role: 'assistant',
-        content: reply,
+        content: shown || spoken || reply,
+        spoken,
         sources,
         mode,
         toolCalls: tool_calls,
@@ -269,7 +276,7 @@ export default function App() {
         audience,
       }
       updateAnswer(() => answer)
-      return answer
+      return { ...answer, raw: reply } // voice mode reads the summary from it; not stored
     } catch (e) {
       // Another conversation aborted this one: its messages are already gone.
       if (!controller.signal.aborted) setMessages(messages) // drop the unanswered question
@@ -310,7 +317,8 @@ export default function App() {
     }
     const message = messages[index]
     setSpeakingIndex(index)
-    const voice = await speaker.say(speechText(message.content), speechLang(message.language), message.turnId)
+    const text = message.spoken ?? message.content
+    const voice = await speaker.say(speechText(text), speechLang(message.language), message.turnId)
     if (voice === 'none') setError('This browser cannot play audio.')
     setSpeakingIndex((current) => (current === index ? null : current))
   }
@@ -497,7 +505,7 @@ export default function App() {
         <VoiceMode
           ask={(text, language, turnId) => ask(text, { via: 'voice', language, turnId })}
           speaker={speaker}
-          writing={Boolean(loading && messages.at(-1)?.content)}
+          writing={Boolean(loading && messages.at(-1)?.raw)}
           onClose={() => setVoiceOpen(false)}
           turn={voiceTurn}
           modelName={modelLabel(model)}

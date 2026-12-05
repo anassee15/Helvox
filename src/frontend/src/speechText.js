@@ -38,6 +38,8 @@ export function speechText(markdown) {
       // Math: $$…$$ then $…$.
       .replace(/\$\$([\s\S]+?)\$\$/g, (_, math) => ` ${speakMath(math)} `)
       .replace(/\$([^$\n]+?)\$/g, (_, math) => speakMath(math))
+      // The tags of a spoken summary (see splitVoice in voiceSpeech.js).
+      .replace(/<\s*\/?\s*voice\s*>/gi, '')
       // Code fences: keep the code, drop the fences.
       .replace(/^\s*```.*$/gm, '')
       .replace(/`([^`\n]*)`/g, '$1')

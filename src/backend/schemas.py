@@ -39,6 +39,8 @@ class ChatRequest(BaseModel):
     # One of HealthResponse.llm_models; None uses the default model.
     model: str | None = Field(default=None, max_length=128)
     audience: Audience = "citizen"
+    # Asked in voice mode: the answer starts with a <voice>…</voice> summary to read aloud.
+    voice: bool = False
 
 
 class Source(BaseModel):

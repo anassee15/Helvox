@@ -76,7 +76,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
         with llm.use_model(request.model):
             return await agent.answer(
                 request.messages, request.conversation_id,
-                turn_id=request.turn_id, audience=request.audience,
+                turn_id=request.turn_id, audience=request.audience, voice=request.voice,
             )
     except llm.LLMUnavailable as e:
         logger.warning("LLM unavailable: %s", e)
@@ -97,7 +97,7 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
             with llm.use_model(request.model):  # set inside the task: its context is its own
                 response = await agent.answer(
                     request.messages, request.conversation_id, events.put_nowait,
-                    request.turn_id, request.audience,
+                    request.turn_id, request.audience, request.voice,
                 )
             events.put_nowait({"type": "done", **response.model_dump()})
         except llm.LLMUnavailable as e:

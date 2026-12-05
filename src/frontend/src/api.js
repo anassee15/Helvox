@@ -72,10 +72,11 @@ export async function getHealth() {
  * Asks the agent and reads its answer as it streams (Server-Sent Events).
  * onEvent gets each event: tool_start, tool_end, delta, reset (see backend agent).
  * `model` is one of /health's llm_models (undefined: the server's default),
- * `turnId` the turn's id from newTurn(), `audience` 'citizen' or 'expert' (see Audience.jsx).
+ * `turnId` the turn's id from newTurn(), `audience` 'citizen' or 'expert' (see Audience.jsx),
+ * `voice` true for a spoken question: the reply then starts with a <voice> summary to say.
  * Resolves with the final { reply, sources, mode, tool_calls }.
  */
-export async function streamChat({ messages, model, turnId, audience }, onEvent, signal) {
+export async function streamChat({ messages, model, turnId, audience, voice = false }, onEvent, signal) {
   const idle = new AbortController()
   let timer
   const touch = () => {
@@ -96,6 +97,7 @@ export async function streamChat({ messages, model, turnId, audience }, onEvent,
           messages,
           model,
           audience,
+          voice,
           conversation_id: conversationId,
           turn_id: turnId,
         }),

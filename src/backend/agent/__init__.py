@@ -64,6 +64,10 @@ TOOLS_PROMPT = _read("prompt_tools.md")
 # Output tokens per LLM step: an expert answer (facts, analysis, open points with
 # their references) was cut at 800 tokens, a citizen answer is meant to stay short.
 MAX_TOKENS: dict[str, int] = {"citizen": 1200, "expert": 2000}
+# Voice mode: the answer starts with a <voice> summary, the part that is read aloud
+# (the web app hides it on screen). It must carry every important remark of the answer.
+VOICE_PROMPT = _read("prompt_voice.md")
+VOICE_EXTRA_TOKENS = 250  # the summary: about 100 words
 NO_TOOLS_PROMPT = _read("prompt_no_tools.md")
 PROMPT_TASK_SUMMARY = (PROMPTS / "prompt_task_summary.md").read_text(encoding="utf-8")
 # Chooses the Skilder App to open for a request (see _choose_app).
@@ -129,6 +133,7 @@ async def answer(
     emit: Emit = _ignore,
     turn_id: str | None = None,
     audience: Audience = "citizen",
+    voice: bool = False,
 ) -> ChatResponse:
     langfuse = tracing.langfuse()
     # The root of the turn's trace, which the ElevenLabs calls of the turn join.
@@ -136,15 +141,15 @@ async def answer(
         name="Helvox",
         as_type="agent",
         input=[m.model_dump() for m in messages],
-        metadata={"model": llm.model_name(), "audience": audience},
+        metadata={"model": llm.model_name(), "audience": audience, "voice": voice},
     ) as root, propagate_attributes(
         trace_name=tracing.TURN_TRACE_NAME,
         session_id=conversation_id,  # groups the turns of one conversation in Langfuse Sessions
-        tags=["skilder" if skilder.is_configured() else "no-tools", f"audience:{audience}"],
+        tags=["skilder" if skilder.is_configured() else "no-tools", f"audience:{audience}", *(["voice"] if voice else [])],
     ):
         with llm.track_usage() as usage:
             try:
-                response = await _answer(messages, emit, audience)
+                response = await _answer(messages, emit, audience, voice)
             except llm.LLMUnavailable as e:
                 _log_total(usage, failed=True)
                 root.update(level="ERROR", status_message=str(e), metadata={"usage": usage.as_dict()})
@@ -169,15 +174,20 @@ def _log_total(usage: llm.TokenUsage, failed: bool = False) -> None:
     )
 
 
-def _system_prompt(audience: Audience, skills: str | None = None) -> str:
-    """Base rules, audience, then the tool rules and the skills, or the no-tools rules."""
-    base = BASE_PROMPT + AUDIENCE_PROMPTS[audience]
+def _system_prompt(audience: Audience, voice: bool, skills: str | None = None) -> str:
+    """Base rules, audience, the spoken summary in voice mode, then the tool rules and
+    the skills, or the no-tools rules."""
+    base = BASE_PROMPT + AUDIENCE_PROMPTS[audience] + (VOICE_PROMPT if voice else "")
     if skills is None:
         return base + NO_TOOLS_PROMPT
     return base + TOOLS_PROMPT + "\n" + skills
 
 
-async def _answer(messages: list[Message], emit: Emit, audience: Audience) -> ChatResponse:
+def _max_tokens(audience: Audience, voice: bool) -> int:
+    return MAX_TOKENS[audience] + (VOICE_EXTRA_TOKENS if voice else 0)
+
+
+async def _answer(messages: list[Message], emit: Emit, audience: Audience, voice: bool) -> ChatResponse:
     langfuse = tracing.langfuse()
     skilder_error = None
     if skilder.is_configured():
@@ -186,7 +196,7 @@ async def _answer(messages: list[Message], emit: Emit, audience: Audience) -> Ch
         try:
             async with skilder.connect(summary) as toolbox:
                 with propagate_attributes(skills_available=[{"name": s} for s in toolbox.skills]):
-                    return await _tool_loop(messages, toolbox, emit, audience)
+                    return await _tool_loop(messages, toolbox, emit, audience, voice)
         except skilder.SkilderUnavailable as e:
             logger.warning("Skilder unavailable, answering without tools: %s", e)
             skilder_error = str(e)
@@ -201,9 +211,9 @@ async def _answer(messages: list[Message], emit: Emit, audience: Audience) -> Ch
     ) as span:
         stream = _AnswerStream(emit)
         message = await llm.stream(
-            [{"role": "system", "content": _system_prompt(audience)},
+            [{"role": "system", "content": _system_prompt(audience, voice)},
              *({"role": m.role, "content": m.content} for m in messages)],
-            temperature=0.2, max_tokens=MAX_TOKENS[audience], on_text=stream.feed,
+            temperature=0.2, max_tokens=_max_tokens(audience, voice), on_text=stream.feed,
         )
         stream.flush()
         reply = _final_text(message.content)
@@ -246,7 +256,7 @@ async def _task_summary(messages: list[Message]) -> str:
 
 
 async def _tool_loop(
-    messages: list[Message], toolbox: skilder.Toolbox, emit: Emit, audience: Audience
+    messages: list[Message], toolbox: skilder.Toolbox, emit: Emit, audience: Audience, voice: bool
 ) -> ChatResponse:
     langfuse = tracing.langfuse()
     trace: list[ToolCall] = []
@@ -258,7 +268,7 @@ async def _tool_loop(
     await communes.learn([c for m in messages for s in m.tool_steps for c in skilder.municipalities(s.result)[:1]])
     steps: list[ToolStep] = []
     prompt: list[dict] = [
-        {"role": "system", "content": _system_prompt(audience, toolbox.instructions)},
+        {"role": "system", "content": _system_prompt(audience, voice, toolbox.instructions)},
         *_history(messages),
     ]
     await _open_app(messages, toolbox, emit, trace, steps, prompt)
@@ -271,7 +281,7 @@ async def _tool_loop(
         known_tools = {t["function"]["name"] for t in tools}
         with langfuse.start_as_current_observation(name=f"Step {step}", as_type="chain") as span:
             calls, text, stream = await _next_step(
-                prompt, tools, step, emit, MAX_TOKENS[audience], temperature
+                prompt, tools, step, emit, _max_tokens(audience, voice), temperature
             )
             temperature = 0.0
             if not calls:
@@ -317,7 +327,7 @@ async def _tool_loop(
                 learned = len(toolbox.skills)
                 result, view = await _run_tool(toolbox, known_tools, name, raw_args)
                 if len(toolbox.skills) > learned:  # learn("/<skill>") added a skill's rules and tools
-                    prompt[0]["content"] = _system_prompt(audience, toolbox.instructions)
+                    prompt[0]["content"] = _system_prompt(audience, voice, toolbox.instructions)
                 logger.info("tool %s(%s) -> %s", name, raw_args, result[:200])
                 trace.append(ToolCall(name=name, arguments=raw_args, ok=not result.startswith("ERROR"), view=view))
                 emit({"type": "tool_end", **trace[-1].model_dump()})
@@ -331,7 +341,7 @@ async def _tool_loop(
                 note = await communes.learn(skilder.municipalities(result)[:1], from_tool=True)
                 if note:
                     result += f"\n\nNote: {note}"
-                    prompt[0]["content"] = _system_prompt(audience, toolbox.instructions)
+                    prompt[0]["content"] = _system_prompt(audience, voice, toolbox.instructions)
                 prompt.append({"role": "tool", "tool_call_id": call_id, "content": result})
                 if trace[-1].ok:
                     steps.append(ToolStep(name=name, arguments=raw_args[:2000], result=_shorten(result)))
