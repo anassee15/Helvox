@@ -77,11 +77,23 @@ MAX_SPOKEN_CHARS = 2500
 # A URL never ends with the punctuation or bracket that follows it in a sentence.
 _URL = re.compile(r"(?:https?://|www\.)[^\s()<>\[\]]*[^\s()<>\[\].,;:!?'\"]")
 _MARKUP = re.compile(r"[*_#`>|\[\]]")
+# An amount written with thousands separators (1'250'000, 120 000), joined into one number.
+_GROUPED_NUMBER = re.compile(r"(?<![\d.,'’])\d{1,3}(?:['’   ]\d{3})+(?![\d'’])")
+# A word holding a number too long to say (an EGRID such as CH680632087723, a reference):
+# a voice reads it digit by digit, which tells the listener nothing. It stays in the text reply.
+MAX_SPOKEN_DIGITS = 9
+_LONG_NUMBER = re.compile(rf"[^\W\d]*\d{{{MAX_SPOKEN_DIGITS + 1},}}\w*")
+
+
+def _ungroup(match: re.Match) -> str:
+    return re.sub(r"\D", "", match.group())
 
 
 def speakable(text: str) -> str:
     text = _URL.sub("", text)
     text = _MARKUP.sub("", text)
+    text = _GROUPED_NUMBER.sub(_ungroup, text)
+    text = _LONG_NUMBER.sub("", text)
     text = re.sub(r"\(\s*\)", "", text)  # parentheses left empty by a removed URL
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" ([.,;:])", r"\1", text).strip()

@@ -14,8 +14,9 @@ from backend.speech import SpeechUnavailable, Transcript
 DEFAULT_VOICE_ID = "i6ke7jvmGEVUyV4zjSaT"
 # Low latency (about 0.7 s for a sentence) and more natural than the v2 models.
 TTS_MODEL = "eleven_v4_turbo"
-# scribe_v1 is deprecated by ElevenLabs; v2 is its replacement, at $0.20 per hour (see pricing.py).
-STT_MODEL = "scribe_v2"
+# scribe_v3, at $0.20 per hour like v2 (see pricing.py): the first Scribe to support
+# numbers_format, so "huit cent cinquante" reaches the agent as "850".
+STT_MODEL = "scribe_v3"
 TIMEOUT_S = 30
 
 
@@ -34,6 +35,7 @@ class ElevenLabsSpeech:
                 file=("speech", audio, mime_type),
                 model_id=STT_MODEL,
                 tag_audio_events=False,  # no "(rires)" in the question sent to the agent
+                numbers_format="digits",  # areas, incomes and amounts as digits, not words
             )
         except Exception as e:  # API errors, network, timeout
             raise SpeechUnavailable(f"ElevenLabs STT failed: {_describe(e)}") from e
@@ -50,6 +52,8 @@ class ElevenLabsSpeech:
                 text=text,
                 model_id=TTS_MODEL,
                 output_format="mp3_44100_128",
+                # Always say numbers as numbers ("huit cent cinquante"), never digit by digit.
+                apply_text_normalization="on",
             )
             return b"".join(chunks)  # the SDK yields byte chunks
         except Exception as e:
