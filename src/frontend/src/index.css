@@ -358,6 +358,13 @@ button.new-dot:hover {
   line-height: 0;
 }
 
+/* The flag fills the right quarter of the image, so centering the image box leaves the
+   word "Helvo" off to the left. Shift it so the word sits on the axis and the flag overhangs. */
+.home-logo img,
+.chat-header > .logo-btn {
+  transform: translateX(12%);
+}
+
 .home-logo img {
   display: block;
   width: 100%;
@@ -426,16 +433,6 @@ button.new-dot:hover {
 .audience-desc {
   color: var(--mute);
   font-size: 12px;
-}
-
-.audience-option[aria-checked='true'] .audience-label::before {
-  content: '';
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin: 0 7px 1px 0;
-  border-radius: 50%;
-  background: var(--red);
 }
 
 .answer-audience {
@@ -568,6 +565,11 @@ button.new-dot:hover {
 
   .chat-header-side {
     position: static;
+  }
+
+  /* Left-aligned here, not centered: no optical shift. */
+  .chat-header > .logo-btn {
+    transform: none;
   }
 }
 
