@@ -28,7 +28,7 @@ export default function SignIn({ health, error, onDemo }) {
         <h1 className="signin-logo">
           <Logo />
         </h1>
-        <p className="signin-lede">Your administrative questions, answered from official sources.</p>
+        <p className="signin-lede">Your Swiss public authorities Agent</p>
 
         {/* Check against AGOV's button guidelines at the relying-party registration. */}
         <button type="button" className="signin-agov" onClick={signIn} aria-label="Sign in with AGOV">
