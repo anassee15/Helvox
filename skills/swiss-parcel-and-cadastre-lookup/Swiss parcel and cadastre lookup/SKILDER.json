@@ -1,0 +1,18 @@
+{
+  "suggestedTools": [
+    "swisstopo_geocode",
+    "swisstopo_reverse_geocode",
+    "swisstopo_map_query",
+    "swisstopo_map_url",
+    "swisstopo_get_height",
+    "swisstopo_zoning_at",
+    "swisstopo_municipality_at",
+    "swisstopo_convert_coordinates",
+    "swisstopo_get_egrid",
+    "swisstopo_get_oereb_extract",
+    "swisstopo_oereb_at"
+  ],
+  "apps": [
+    "Carte d'adresse"
+  ]
+}

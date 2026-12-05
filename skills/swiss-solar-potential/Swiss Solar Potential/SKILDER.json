@@ -1,0 +1,10 @@
+{
+  "descriptions": {
+    "references/procedure-annonce-solaire.md": "Permit or announcement for rooftop solar: Art. 18a LAT, Art. 32a, 32abis, 32b OAT, Vaud announcement form. Read when the user asks whether a permit is needed."
+  },
+  "suggestedTools": [
+    "address_to_egid",
+    "swisstopo_geocode",
+    "swisstopo_map_query"
+  ]
+}
