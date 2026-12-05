@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { LOGIN_URL } from './api.js'
+import agovLogo from './assets/agov-logo.png'
 import { Logo } from './brand.jsx'
 import { Icon } from './icons.jsx'
 
@@ -29,14 +30,12 @@ export default function SignIn({ health, error, onDemo }) {
         </h1>
         <p className="signin-lede">Your administrative questions, answered from official sources.</p>
 
-        {/* Our own button: AGOV's official one comes with the relying-party registration. */}
-        <button type="button" className="signin-agov" onClick={signIn}>
-          <span className="signin-agov-mark" aria-hidden="true">
-            <Icon name="shield" size={24} strokeWidth={1.8} />
-          </span>
-          <span className="signin-agov-text">
-            <span className="signin-agov-title">Sign in with AGOV</span>
-            <span className="signin-agov-sub">Swiss authorities login · Federal, cantonal, communal</span>
+        {/* Check against AGOV's button guidelines at the relying-party registration. */}
+        <button type="button" className="signin-agov" onClick={signIn} aria-label="Sign in with AGOV">
+          <img className="signin-agov-logo" src={agovLogo} alt="" width={262} height={89} />
+          <span className="signin-agov-text" aria-hidden="true">
+            <span className="signin-agov-title">Sign in</span>
+            <span className="signin-agov-sub">Swiss authorities login</span>
           </span>
           <span className="signin-agov-arrow" aria-hidden="true">
             <Icon name="send" size={18} />

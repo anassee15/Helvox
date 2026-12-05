@@ -1069,15 +1069,12 @@ button.side-account:hover {
   transform: translateY(1px);
 }
 
-.signin-agov-mark {
-  display: grid;
+.signin-agov-logo {
   flex: none;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  background: var(--red);
-  color: #fff;
+  width: auto;
+  height: 34px;
+  padding-right: 14px;
+  border-right: 1px solid #e2e2e2;
 }
 
 .signin-agov-text {
