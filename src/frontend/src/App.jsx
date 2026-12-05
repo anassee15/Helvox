@@ -21,81 +21,21 @@ import SignIn from './SignIn.jsx'
 import { speechText } from './speechText.js'
 import VoiceMode from './VoiceMode.jsx'
 
-// Example questions on the welcome screen, by topic and audience: one per language
-// Helvox answers in (the agent replies in the language of the question). A click asks it.
-const TOPICS = [
-  {
-    id: 'build',
-    label: 'Build',
-    questions: {
-      citizen: [
-        ['fr', 'Puis-je construire une maison au chemin des Fleurettes 12, 1007 Lausanne ?'],
-        ['en', 'Can I build a house at chemin de Montolivet 20, 1006 Lausanne?'],
-        ['de', 'Darf ich am chemin des Fleurettes 12 in Lausanne ein Haus bauen?'],
-        ['it', 'Quali restrizioni valgono per il chemin de Montolivet 20 a Losanna?'],
-      ],
-      expert: [
-        ['fr', 'Quel indice d’utilisation du sol s’applique au chemin des Fleurettes 12, 1007 Lausanne, avec la référence du règlement ?'],
-        ['en', 'Which public-law restrictions (RDPPF) encumber the plot at chemin de Montolivet 20, 1006 Lausanne?'],
-        ['de', 'Welche Gebäudehöhe und welche Grenzabstände gelten am chemin des Fleurettes 12 in Lausanne, mit Artikelverweis?'],
-        ['it', 'Quale superficie di piano determinante è edificabile al chemin de Montolivet 20 a Losanna?'],
-      ],
-    },
-  },
-  {
-    id: 'permits',
-    label: 'Permits & procedures',
-    questions: {
-      citizen: [
-        ['fr', 'Quelles démarches pour obtenir un permis de construire à Lausanne ?'],
-        ['en', 'How long does the public inquiry (mise à l’enquête) take in Lausanne?'],
-        ['de', 'Welche Unterlagen brauche ich für ein Baugesuch in Lausanne?'],
-        ['it', 'Mi serve un permesso per ampliare la mia casa a Losanna?'],
-      ],
-      expert: [
-        ['fr', 'Agrandissement d’une villa : permis de construire ou dispense d’enquête selon la LATC ?'],
-        ['en', 'Which documents does CAMAC require for a building permit application in Vaud?'],
-        ['de', 'Welche gesetzlichen Fristen gelten für die öffentliche Auflage und die Einsprachen nach LATC?'],
-        ['it', 'Quali servizi cantonali vengono consultati tramite la CAMAC per una domanda di costruzione?'],
-      ],
-    },
-  },
-  {
-    id: 'zones',
-    label: 'Zones & regulations',
-    questions: {
-      citizen: [
-        ['fr', 'Dans quelle zone se trouve le chemin des Fleurettes 12 à Lausanne ?'],
-        ['en', 'What height is allowed in a medium-density mixed zone in Lausanne?'],
-        ['de', 'Was bedeutet die Zone meines Grundstücks am chemin de Montolivet 20 in Lausanne?'],
-        ['it', 'Cosa dice l’articolo 101 del regolamento comunale di Losanna?'],
-      ],
-      expert: [
-        ['fr', 'Règles de hauteur et de distance aux limites en zone mixte de moyenne densité du PGA ?'],
-        ['en', 'What does article 101 of the Lausanne PGA regulation provide, and which exceptions apply?'],
-        ['de', 'Nutzungszone und öffentlich-rechtliche Eigentumsbeschränkungen am chemin des Fleurettes 12 in Lausanne?'],
-        ['it', 'Quali regole del RPGA valgono per gli spazi verdi e i posteggi in zona urbana a Losanna?'],
-      ],
-    },
-  },
-  {
-    id: 'financing',
-    label: 'Financing',
-    questions: {
-      citizen: [
-        ['fr', 'Avec 150 000 CHF de revenu, puis-je financer un projet à 1,2 million ?'],
-        ['en', 'How much equity do I need to build a house?'],
-        ['de', 'Kann ich mein Pensionskassenguthaben (2. Säule) für den Hausbau verwenden?'],
-        ['it', 'Posso usare il mio terzo pilastro come fondi propri?'],
-      ],
-      expert: [
-        ['fr', 'Tenabilité : revenu brut 150 000 CHF, projet 1,2 million, fonds propres 300 000 CHF dont 100 000 CHF de 2e pilier ?'],
-        ['en', 'Which rules apply to hard equity and second-pillar funds in a Swiss mortgage?'],
-        ['de', 'Welcher kalkulatorische Zinssatz, welche Amortisation und welche Nebenkosten gelten für die Tragbarkeitsrechnung?'],
-        ['it', 'Sostenibilità: reddito lordo 180 000 CHF, progetto da 1,4 milioni, fondi propri 320 000 CHF?'],
-      ],
-    },
-  },
+// Example questions on the welcome screen: the demo scenarios (scripts/eval_demo.py), one
+// per language; Helvox answers in the language of the question. A click asks it.
+const DEMO_QUESTIONS = [
+  [
+    'fr',
+    'J’habite chemin de la Fauvette 30c à Lausanne. Je voudrais agrandir ma maison (environ 250 000 CHF) et mettre des panneaux solaires (environ 30 000 CHF).',
+  ],
+  [
+    'de',
+    'Guten Tag, ich wohne an der Avenue de Béthusy 40 in Lausanne. Kann ich den Dachstock ausbauen und Dachfenster einbauen?',
+  ],
+  [
+    'it',
+    'Quale altezza massima e quale indice di utilizzazione del suolo valgono per l’avenue de Montchoisi 15 a Losanna?',
+  ],
 ]
 
 // Limit of the /chat request (see backend/schemas.py).
@@ -492,7 +432,7 @@ export default function App() {
                   <p className="home-lede">How can I help you?</p>
                 </div>
                 <AudienceSwitch value={audience} onChange={chooseAudience} detailed />
-                <Topics audience={audience} onAsk={sendTyped} />
+                <Topics onAsk={sendTyped} />
                 {signInBox}
                 {errorBox}
                 {composer}
@@ -567,41 +507,23 @@ export default function App() {
   )
 }
 
-/** Topic pills; the open topic lists its example questions. */
-function Topics({ audience, onAsk }) {
-  const [open, setOpen] = useState(TOPICS[0].id)
-  const topic = TOPICS.find((t) => t.id === open)
-
+/** The demo example questions. */
+function Topics({ onAsk }) {
   return (
     <div className="topics">
-      <div className="topic-pills">
-        {TOPICS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className="topic-pill"
-            aria-pressed={t.id === open}
-            onClick={() => setOpen(t.id === open ? null : t.id)}
-          >
-            {t.label}
-          </button>
+      <ul className="topic-questions" aria-label="Examples">
+        {DEMO_QUESTIONS.map(([lang, q]) => (
+          <li key={q}>
+            <button type="button" className="topic-question" onClick={() => onAsk(q)} lang={lang}>
+              <Icon name="arrowUpRight" size={16} />
+              <span className="topic-question-text">{q}</span>
+              <span className="q-lang" aria-hidden="true">
+                {lang.toUpperCase()}
+              </span>
+            </button>
+          </li>
         ))}
-      </div>
-      {topic && (
-        <ul className="topic-questions" aria-label={`Examples · ${topic.label}`}>
-          {topic.questions[audience].map(([lang, q]) => (
-            <li key={q}>
-              <button type="button" className="topic-question" onClick={() => onAsk(q)} lang={lang}>
-                <Icon name="arrowUpRight" size={16} />
-                <span className="topic-question-text">{q}</span>
-                <span className="q-lang" aria-hidden="true">
-                  {lang.toUpperCase()}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      </ul>
     </div>
   )
 }
