@@ -55,6 +55,8 @@ class HealthResponse(BaseModel):
     skilder_configured: bool
     tracing_enabled: bool
     speech_configured: bool
+    auth_configured: bool  # AGOV sign-in available
+    auth_required: bool  # chat and speech need a signed-in user
 
 
 class TranscriptResponse(BaseModel):
