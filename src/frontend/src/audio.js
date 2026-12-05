@@ -29,8 +29,10 @@ export function micSupported() {
  */
 export class Mic {
   static async open(ctx) {
+    // No echo cancellation: the mic is never open while Helvox speaks, and on macOS it
+    // turns on the system's voice processing, which ducks the page's audio (the chime).
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true },
     })
     return new Mic(stream, ctx)
   }
@@ -81,24 +83,47 @@ export class Mic {
   }
 }
 
-// A 0.1 s silent WAV, played during the click to unlock the <audio> element.
-function silentWav() {
-  const samples = 4410
-  const view = new DataView(new ArrayBuffer(44 + samples * 2))
+// A mono 16-bit WAV from samples in [-1, 1].
+function wavUrl(samples, rate = 44100) {
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2))
   const text = (offset, value) => [...value].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)))
   text(0, 'RIFF')
-  view.setUint32(4, 36 + samples * 2, true)
+  view.setUint32(4, 36 + samples.length * 2, true)
   text(8, 'WAVEfmt ')
   view.setUint32(16, 16, true)
   view.setUint16(20, 1, true) // PCM
   view.setUint16(22, 1, true) // mono
-  view.setUint32(24, 44100, true)
-  view.setUint32(28, 44100 * 2, true)
+  view.setUint32(24, rate, true)
+  view.setUint32(28, rate * 2, true)
   view.setUint16(32, 2, true)
   view.setUint16(34, 16, true)
   text(36, 'data')
-  view.setUint32(40, samples * 2, true)
+  view.setUint32(40, samples.length * 2, true)
+  samples.forEach((v, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true))
   return URL.createObjectURL(new Blob([view], { type: 'audio/wav' }))
+}
+
+// A 0.1 s silent WAV, played during the click to unlock the <audio> element.
+function silentWav() {
+  return wavUrl(new Float32Array(4410))
+}
+
+// The "microphone ready" chime: two soft rising notes, about 0.25 s.
+function chimeWav(rate = 44100) {
+  const notes = [
+    [660, 0],
+    [990, 0.09],
+  ]
+  const samples = new Float32Array(Math.round(rate * 0.26))
+  for (const [freq, delay] of notes) {
+    const from = Math.round(rate * delay)
+    for (let i = from; i < samples.length; i++) {
+      const t = (i - from) / rate
+      const envelope = Math.min(t / 0.008, 1) * Math.exp(-t * 22)
+      samples[i] += 0.45 * envelope * Math.sin(2 * Math.PI * freq * t)
+    }
+  }
+  return wavUrl(samples, rate)
 }
 
 // A long text in pieces of a few sentences, the first one alone: it plays sooner, and
@@ -146,6 +171,33 @@ export class Speaker {
     if (!this.ctx) this.ctx = new AudioContext()
     this.ctx.resume()
     return this.ctx
+  }
+
+  /**
+   * Plays the "microphone ready" chime; resolves when it ends. Same <audio> element as
+   * the answers, so it follows the output device.
+   */
+  chime() {
+    const audio = this.audio
+    if (!audio || this.playing) return Promise.resolve()
+    this.chimeUrl ??= chimeWav()
+    audio.src = this.chimeUrl
+    audio.muted = false
+    audio.volume = 1
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        audio.onended = audio.onerror = null
+        resolve()
+      }
+      const timer = setTimeout(done, 800) // never hold the mic back if playback stalls
+      audio.onended = done
+      audio.onerror = done
+      audio.play().catch((e) => {
+        console.warn('[Helvox] chime failed:', e)
+        done()
+      })
+    })
   }
 
   // Drives the voice-mode orb while audio plays: a gentle movement, not a measure.

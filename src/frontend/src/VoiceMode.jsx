@@ -15,6 +15,7 @@ const MAX_TURN_MS = 30_000
 // A reopened mic, a Bluetooth one especially, can send silence (zeros) for a moment:
 // "listening" is shown once real sound arrives, or after this.
 const MIC_READY_MAX_MS = 1500
+const CHIME_TAIL_MS = 150 // the room's echo of the chime, ignored by the voice detection
 
 const PHASES = {
   starting: 'Turning on the microphone…',
@@ -81,9 +82,8 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
     }
     s.go = go
 
-    // The microphone is open only while listening. On macOS an open mic with echo
-    // cancellation turns on the system's voice processing, which ducks the page's own
-    // audio, and Bluetooth headsets switch to their call mode: Helvox would be inaudible.
+    // The microphone is open only while listening: with an open mic, Bluetooth headsets
+    // switch to their call mode and Helvox would sound muffled or be inaudible.
     s.releaseMic = () => {
       s.recording?.cancel()
       s.recording = null
@@ -96,7 +96,7 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
       const token = ++s.listenToken // a newer listen() or a mute cancels this one
       s.recording?.cancel()
       s.recording = null
-      Object.assign(s, { speechStart: 0, lastVoice: 0, heard: false, floor: 0.008 })
+      Object.assign(s, { speechStart: 0, lastVoice: 0, heard: false, floor: 0.008, deafUntil: 0 })
       // The mic is closed while Helvox speaks: say "listening" only once it records again,
       // or the first words of the question are lost.
       go(s.mic ? 'listening' : 'starting')
@@ -114,7 +114,22 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
       }
       if (token !== s.listenToken) return
       s.recording = s.mic.record()
-      s.turnStart = performance.now() // the animation loop moves on to "listening"
+      s.turnStart = performance.now() // the animation loop calls ready()
+    }
+
+    // The mic hears real sound: show "listening" and chime. The mic hears the chime too,
+    // so the voice detection ignores it and the recording starts again once it ends.
+    // Not on a re-listen after silence: listen() goes straight to "listening" then.
+    s.ready = async () => {
+      const token = s.listenToken
+      s.deafUntil = Infinity
+      go('listening')
+      await speaker.chime()
+      if (s.closed || token !== s.listenToken || s.phase !== 'listening' || !s.mic) return
+      s.recording?.cancel()
+      s.recording = s.mic.record()
+      s.turnStart = performance.now()
+      s.deafUntil = s.turnStart + CHIME_TAIL_MS
     }
 
     s.finishTurn = async () => {
@@ -176,8 +191,8 @@ export default function VoiceMode({ ask, speaker, writing, onClose, turn, modelN
       const now = performance.now()
       let level = 0
       if (s.phase === 'starting' && s.recording) {
-        if (s.mic.level() > 0 || now - s.turnStart > MIC_READY_MAX_MS) go('listening')
-      } else if (s.phase === 'listening' && s.recording) {
+        if (s.mic.level() > 0 || now - s.turnStart > MIC_READY_MAX_MS) s.ready()
+      } else if (s.phase === 'listening' && s.recording && now > s.deafUntil) {
         level = s.mic.level()
         const threshold = Math.max(MIN_THRESHOLD, s.floor * NOISE_FACTOR)
         if (level > threshold) {
