@@ -39,6 +39,7 @@ from pathlib import Path
 from langfuse import propagate_attributes
 
 from backend import llm, skilder, tracing
+from backend.agent import checks
 from backend.schemas import AppView, Audience, ChatResponse, Message, ToolCall, ToolStep
 
 logger = logging.getLogger("uvicorn.error")
@@ -103,6 +104,17 @@ RETRY_TEMPERATURE = 0.5
 # Apertus' reasoning before a tool call measured 160–620 characters: a step's text
 # is only streamed past this length, or when the step ends without a call.
 HOLD_CHARS = 1000
+
+# The final answer is checked against the tool results (agent/checks.py). A failing
+# answer is sent back with what to fix, at most twice; a third failure is kept, and traced.
+MAX_CORRECTIONS = 2
+# Starts the message that sends a draft back: it is not evidence of what the user said.
+CORRECTION_MARK = "[Automatic check of your draft answer, not a message from the user]"
+# The answer is a plan of tool calls ("I will first locate the address…") with none made.
+NARRATED = "describes tool calls instead of making them"
+OFFERED = "offers to look something up instead of doing it"
+# Consulting a skill: reading its resources or running its scripts.
+SKILL_TOOLS = {"execute_script", "learn"}
 
 Emit = Callable[[dict], None]
 
@@ -252,14 +264,42 @@ async def _tool_loop(
     await _open_app(messages, toolbox, emit, trace, steps, prompt)
     failures: dict[str, int] = {}  # tool -> failures in a row
     withdrawn: set[str] = set()
+    corrections = 0
+    temperature = 0.0
     for step in range(1, MAX_STEPS + 1):
         tools = [t for t in toolbox.openai_tools if t["function"]["name"] not in withdrawn]
         known_tools = {t["function"]["name"] for t in tools}
         with langfuse.start_as_current_observation(name=f"Step {step}", as_type="chain") as span:
-            calls, text = await _next_step(prompt, tools, step, emit, MAX_TOKENS[audience])
+            calls, text, stream = await _next_step(
+                prompt, tools, step, emit, MAX_TOKENS[audience], temperature
+            )
+            temperature = 0.0
             if not calls:
                 span.update(name=f"Step {step} · answer")
                 reply = _final_text(text)
+                problems, contacts = _grounding_check(
+                    reply, prompt, trace, known_tools, final=corrections >= MAX_CORRECTIONS
+                )
+                if problems and corrections < MAX_CORRECTIONS:
+                    # Ask for a corrected answer: the draft is dropped from the screen.
+                    corrections += 1
+                    stream.discard()
+                    span.update(name=f"Step {step} · answer rejected", output=problems)
+                    if NARRATED in problems:
+                        # Shown its own plan, Apertus wrote it again (3 times in a row on M1):
+                        # the plan stays out of the prompt and the retry varies the sampling.
+                        temperature = RETRY_TEMPERATURE
+                    else:
+                        prompt.append({"role": "assistant", "content": reply})
+                    prompt.append({"role": "user", "content": _correction(problems)})
+                    continue
+                if contacts and (cleaned := checks.strip_contacts(reply, contacts)):
+                    # Replace what the screen shows by the answer without them.
+                    reply = cleaned
+                    stream.discard()
+                    emit({"type": "delta", "text": reply})
+                else:
+                    stream.flush()
                 span.update(output=reply)
                 return ChatResponse(reply=reply, mode="llm", tool_calls=trace, tool_steps=steps[:MAX_TOOL_STEPS])
 
@@ -274,7 +314,10 @@ async def _tool_loop(
             })
             for call_id, name, raw_args in calls:
                 emit({"type": "tool_start", "name": name, "arguments": raw_args})
+                learned = len(toolbox.skills)
                 result, view = await _run_tool(toolbox, known_tools, name, raw_args)
+                if len(toolbox.skills) > learned:  # learn("/<skill>") added a skill's rules and tools
+                    prompt[0]["content"] = _system_prompt(audience, toolbox.instructions)
                 logger.info("tool %s(%s) -> %s", name, raw_args, result[:200])
                 trace.append(ToolCall(name=name, arguments=raw_args, ok=not result.startswith("ERROR"), view=view))
                 emit({"type": "tool_end", **trace[-1].model_dump()})
@@ -494,26 +537,31 @@ class _AnswerStream:
 
 
 async def _next_step(
-    prompt: list[dict], tools: list[dict], step: int, emit: Emit, max_tokens: int
-) -> tuple[list[tuple[str, str, str]], str]:
-    """Ask the model for its next step: tool calls (id, name, JSON args), or the answer text."""
+    prompt: list[dict], tools: list[dict], step: int, emit: Emit, max_tokens: int,
+    temperature: float = 0.0,
+) -> tuple[list[tuple[str, str, str]], str, "_AnswerStream"]:
+    """Ask the model for its next step: tool calls (id, name, JSON args), or the answer text.
+
+    The answer's stream is returned unflushed: the caller checks the answer first,
+    then flushes it, or discards it to ask for a corrected one.
+    """
     for attempt in range(1, 2 + LEAK_RETRIES):
         name = "Apertus" if attempt == 1 else f"Apertus · retry {attempt - 1}"
         # At temperature 0 the same prompt gives the same cut-off call again: retries vary it.
-        temperature = 0 if attempt == 1 else RETRY_TEMPERATURE
+        if attempt > 1:
+            temperature = RETRY_TEMPERATURE
         stream = _AnswerStream(emit)
         message = await llm.stream(
             prompt, tools, name, temperature, max_tokens, on_text=stream.feed
         )
         calls, text = message.tool_calls, message.content
         if not calls:
-            calls, text = _recover_calls(text, step)
+            calls, text = _recover_calls(text, step, {t["function"]["name"] for t in tools})
         if calls:
             stream.discard()
-            return calls, text
-        if TOOLS_PREFIX not in text:
-            stream.flush()
-            return calls, text
+            return calls, text, stream
+        if not any(marker in text for marker in LEAKED_TOOL_SYNTAX):
+            return calls, text, stream
         stream.discard()
         logger.warning("tool call cut off in the answer text, asking the model again")
         with tracing.langfuse().start_as_current_observation(
@@ -522,32 +570,41 @@ async def _next_step(
             level="WARNING", status_message="the provider cut the tool call after its prefix",
         ):
             pass
-    return [], text  # _final_text rejects it
+    return [], text, stream  # _final_text rejects it
 
 
-def _recover_calls(text: str, step: int) -> tuple[list[tuple[str, str, str]], str]:
+def _recover_calls(
+    text: str, step: int, tool_names: set[str]
+) -> tuple[list[tuple[str, str, str]], str]:
     """Tool calls in Apertus' raw syntax: `<|tools_prefix|>[{"tool_name": {args}}]`.
 
     The provider does not parse them when streaming, so this is how every call
-    is read. Sometimes Apertus writes some reasoning before its call (the prompt
-    asks it not to): that is traced as a guardrail warning. Returns the calls
-    and the text before them.
+    is read. With long skill instructions Apertus also writes calls in other
+    syntaxes (measured 2026-12-05 on the demo cases): `<tool_call>{"name": …,
+    "arguments": {…}}` or a JSON block `{"tool_call": {"name": …, "arguments": …}}`.
+    Those are read too, for known tools only. Sometimes Apertus writes some
+    reasoning before its call (the prompt asks it not to): that is traced as a
+    guardrail warning. Returns the calls and the text before them.
     """
     start = text.find(TOOLS_PREFIX)
-    if start < 0:
-        return [], text
-    raw = text[start + len(TOOLS_PREFIX):].strip()
-    try:
-        items, _ = json.JSONDecoder().raw_decode(raw)
-    except ValueError:
-        return [], text
-    items = items if isinstance(items, list) else [items]
     calls = []
-    for i, item in enumerate(items):
-        if isinstance(item, dict) and len(item) == 1:
-            (name, args), = item.items()
-            calls.append((f"recovered-{step}-{i}", name, json.dumps(args, ensure_ascii=False)))
-    reasoning = text[:start].strip()
+    if start >= 0:
+        raw = text[start + len(TOOLS_PREFIX):].strip()
+        try:
+            items, _ = json.JSONDecoder().raw_decode(raw)
+        except ValueError:
+            return [], text
+        items = items if isinstance(items, list) else [items]
+        for i, item in enumerate(items):
+            if isinstance(item, dict) and len(item) == 1:
+                (name, args), = item.items()
+                calls.append((f"recovered-{step}-{i}", name, json.dumps(args, ensure_ascii=False)))
+    else:
+        start, written = _written_calls(text, tool_names)
+        calls = [(f"recovered-{step}-{i}", name, args) for i, (name, args) in enumerate(written)]
+        if not calls:
+            return [], text
+    reasoning = re.sub(r"(?:<tool_call>|```(?:json)?)\s*$", "", text[:start].rstrip()).strip()
     if calls and reasoning:
         logger.info("tool call after %d characters of reasoning", len(reasoning))
         with tracing.langfuse().start_as_current_observation(
@@ -557,6 +614,118 @@ def _recover_calls(text: str, step: int) -> tuple[list[tuple[str, str, str]], st
         ):
             pass
     return calls, reasoning
+
+
+def _written_calls(text: str, tool_names: set[str]) -> tuple[int, list[tuple[str, str]]]:
+    """Calls written as JSON objects in the text: (start of the first, [(name, JSON args)]).
+
+    Accepts {"name", "arguments"|"parameters"}, wrapped or not in {"tool_call": …},
+    {"tool_calls": [...]} or {"function": …}, for the names in tool_names only.
+    """
+    decoder = json.JSONDecoder()
+    calls: list[tuple[str, str]] = []
+    first = -1
+    i = text.find("{")
+    while i >= 0:
+        try:
+            obj, end = decoder.raw_decode(text, i)
+        except ValueError:
+            i = text.find("{", i + 1)
+            continue
+        found = False
+        for item in _call_items(obj):
+            name = item.get("name")
+            args = item.get("arguments", item.get("parameters", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if name in tool_names and isinstance(args, dict):
+                calls.append((name, json.dumps(args, ensure_ascii=False)))
+                found = True
+        if found and first < 0:
+            first = i
+        i = text.find("{", end)
+    return first, calls
+
+
+def _call_items(obj) -> list[dict]:
+    if isinstance(obj, list):
+        return [item for o in obj for item in _call_items(o)]
+    if not isinstance(obj, dict):
+        return []
+    for key in ("tool_call", "tool_calls", "function"):
+        if key in obj:
+            return _call_items(obj[key])
+    return [obj] if isinstance(obj.get("name"), str) else []
+
+
+def _grounding_check(
+    reply: str, prompt: list[dict], trace: list[ToolCall], tool_names: set[str], final: bool
+) -> tuple[list[str], list[str]]:
+    """Checks the answer against what the tools returned. Traced as a guardrail.
+
+    Returns (problems, contacts):
+    - problems the model must fix: a plan of tool calls written instead of making
+      them, articles no tool returned, an offer to look something up when no skill
+      was consulted;
+    - contact details (e-mails, phones, URLs) no tool returned: removed from the
+      answer without asking the model again, which kept inventing the same ones.
+    """
+    # What the tools returned and the user wrote. The skill instructions cite articles as
+    # examples ("Art. 101 al. 1"): only the contacts they name count (map.lausanne.ch).
+    looked_up = "\n".join(
+        m["content"] for m in prompt
+        if m["role"] == "tool" or (m["role"] == "user" and not m["content"].startswith(CORRECTION_MARK))
+    )
+    evidence = prompt[0]["content"] + "\n" + looked_up
+    problems = []
+    if not any(c.name != LOAD_COMMUNE for c in trace) and checks.announces_tool_calls(reply, tool_names):
+        problems.append(NARRATED)
+    if articles := checks.ungrounded_articles(reply, looked_up):
+        problems.append("cites " + ", ".join(f"Art. {n}" for n in articles))
+    if checks.offers_to_look_up(reply) and not any(c.name in SKILL_TOOLS for c in trace):
+        problems.append(OFFERED)
+    contacts = checks.ungrounded_contacts(reply, evidence)
+    action = "kept" if final or not problems else "sent back for correction"
+    found = problems + [f"removed {c}" for c in contacts]
+    with tracing.langfuse().start_as_current_observation(
+        name="Grounding check", as_type="guardrail", input=reply,
+        output={"passed": not found,
+                "checks": ["tool calls made, not described", "articles and contacts from tool results",
+                           "no offer to look up"],
+                **({"problems": found, "action": action} if found else {})},
+        **({"level": "WARNING", "status_message": f"{'; '.join(found)} ({action})"} if found else {}),
+    ):
+        pass
+    if found:
+        logger.warning("answer check: %s (%s)", "; ".join(found), action)
+    return problems, contacts
+
+
+def _correction(problems: list[str]) -> str:
+    """The message that sends a draft back to the model, saying what to fix."""
+    lines = [CORRECTION_MARK]
+    if NARRATED in problems:
+        lines.append(
+            "- It describes the tool calls you plan instead of making them. Make the first "
+            "tool call now, without writing any text before it."
+        )
+    cited = [p.removeprefix("cites ") for p in problems if p.startswith("cites ")]
+    if cited:
+        lines.append(
+            f"- It cites {', '.join(cited)}, whose text is in no tool result of this conversation. "
+            "Read these articles with your tools before citing them, or remove them."
+        )
+    if OFFERED in problems:
+        lines.append(
+            "- It offers to look something up: do it now with your tools instead of offering. "
+            "If the question also covers solar panels or financing, learn the skill your instructions "
+            'name for it with learn(path="/<skill name>"). Ask the user only for what no tool can give.'
+        )
+    lines.append("Then write the complete final answer again, in the same language as your draft.")
+    return "\n".join(lines)
 
 
 def _final_text(content: str | None) -> str:

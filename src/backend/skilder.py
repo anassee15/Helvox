@@ -323,9 +323,10 @@ class Toolbox:
         self._routes["learn"] = _Route("learn")
         self.openai_tools.append(_function(
             "learn",
-            "Read a resource of a learned skill, e.g. /Lausanne RPGA/references/07-zones-mixtes.md. "
-            "Use the exact path given in the skill instructions.",
-            {"properties": {"path": {"type": "string", "description": "Resource path"}},
+            "Read a resource of a learned skill, e.g. /Lausanne RPGA/references/07-zones-mixtes.md, "
+            "or learn another skill a skill names, e.g. /Swiss Solar Potential: its instructions and "
+            "tools are then added. Use the exact path given in the skill instructions.",
+            {"properties": {"path": {"type": "string", "description": "Resource path, or /<skill name>"}},
              "required": ["path"]},
         ))
         if "execute_script" in available:
@@ -370,6 +371,23 @@ class Toolbox:
         names = [a.strip() for a in match.group(1).split(",") if a.strip()] if match else []
         _apps = (time.monotonic(), names)
         return names
+
+    async def _learn_named_skill(self, skill: str) -> tuple[str, AppView | None]:
+        """learn("/<skill>") from the model: a skill points to another one (the RPGA
+        skill to "Swiss Solar Potential" and "Financing Potential (Swiss criteria)").
+        Learning it adds its tools and instructions; the agent refreshes its prompt."""
+        if skill in self._skills:
+            return f'The skill "{skill}" is already learned: follow its instructions.', None
+        before = {t["function"]["name"] for t in self.openai_tools}
+        try:
+            view = await self.learn_skill(skill)
+        except SkilderUnavailable as e:
+            return f"ERROR: {e}", None
+        added = [t["function"]["name"] for t in self.openai_tools if t["function"]["name"] not in before]
+        return (
+            f'The skill "{skill}" is now learned: its instructions are in your system prompt, follow them.'
+            + (f" New tools: {', '.join(added)}." if added else "")
+        ), view
 
     async def learn_skill(self, skill: str) -> AppView | None:
         """Learn a skill: its tools become functions, its instructions join the prompt.
@@ -422,6 +440,8 @@ class Toolbox:
             payload = {"tool_name": route.tool_name, "tool_input": tool_input}
         else:
             path = str(arguments.get("path", ""))
+            if route.mcp_tool == "learn" and (name_ := path.strip().strip("/")) and "/" not in name_:
+                return await self._learn_named_skill(name_)
             skill = next((s for s in self._skills if path.startswith(f"/{s}/")), None)
             if skill is None:
                 return "ERROR: the path must start with a learned skill: " + ", ".join(self._skills), None
