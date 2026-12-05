@@ -1,11 +1,40 @@
 import { Mark } from './brand.jsx'
+import { LOGOUT_URL } from './api.js'
 import { Icon } from './icons.jsx'
 
 /**
  * Conversation history. Open: the full panel; closed: a narrow rail with the toggle
  * and the new-conversation button. On narrow screens the open panel covers the page.
  */
-export default function Sidebar({ open, onToggle, conversations, activeId, onSelect, onNew, onDelete }) {
+/**
+ * AGOV account: the user's name and a sign-out link, or the demo mode and a way
+ * back to the sign-in screen. `auth` is { configured, user, demo }.
+ */
+function Account({ auth, onSignIn }) {
+  if (auth?.user) {
+    const label = auth.user.name || auth.user.email || 'Signed in'
+    return (
+      <div className="side-account signed-in">
+        <Icon name="user" size={16} />
+        <span className="side-account-name" title={auth.user.email ?? label}>
+          {label}
+        </span>
+        <a className="side-btn" href={LOGOUT_URL} aria-label="Sign out" title="Sign out">
+          <Icon name="logout" size={16} />
+        </a>
+      </div>
+    )
+  }
+  if (!auth?.demo) return null
+  return (
+    <button type="button" className="side-account" onClick={onSignIn} title="Back to the sign-in screen">
+      <Icon name="user" size={16} />
+      <span className="side-account-name">Demo mode · Sign in with AGOV</span>
+    </button>
+  )
+}
+
+export default function Sidebar({ open, onToggle, conversations, activeId, onSelect, onNew, onDelete, auth, onSignIn }) {
   if (!open) {
     return (
       <aside className="sidebar rail" aria-label="Conversation history">
@@ -82,6 +111,8 @@ export default function Sidebar({ open, onToggle, conversations, activeId, onSel
             ))
           )}
         </nav>
+
+        <Account auth={auth} onSignIn={onSignIn} />
 
         <p className="side-privacy">
           <Icon name="lock" size={14} />

@@ -96,6 +96,7 @@ make dev                # API on :8000, web app on http://localhost:5173
 | `SKILDER_ALLOW_WRITE` | `true` also gives the agent the skills' write tools. Off by default |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Optional: tracing with Langfuse (cloud or self-hosted). Each message is one trace: the agent, its Apertus calls and the ElevenLabs STT/TTS of that question and answer, with tokens, characters, audio length and cost in USD (prices in `src/backend/pricing.py`). The traces of one conversation share a session. The audio itself is not sent |
 | `LANGFUSE_CAPTURE_CONTENT` | Message text is included in traces, so use test data. Set to `false` to mask it |
+| `AGOV_ISSUER`, `AGOV_CLIENT_ID`, `AGOV_CLIENT_SECRET`, `AGOV_REDIRECT_URI`, `SESSION_SECRET` | Optional: sign-in with [AGOV](https://www.agov.admin.ch), the Confederation's authentication service (OpenID Connect, code flow with PKCE). `AGOV_ISSUER` is the issuer of the AGOV environment Helvox is registered with; its discovery document is read at the first sign-in. In dev the redirect URI is `http://localhost:5173/api/auth/callback`. `AGOV_REQUIRE_LOGIN=true` restricts chat and voice to signed-in users. The identity stays on the backend: it is never sent to the LLM, ElevenLabs or Langfuse |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | Optional: speech for dictation, voice mode and "read aloud" (`/stt`, `/tts`). Without it the voice buttons are hidden and text chat works as usual |
 
 **API** (interactive docs on http://localhost:8000/docs)

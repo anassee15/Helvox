@@ -50,6 +50,20 @@ async function request(path, { turnId, ...options } = {}, timeoutMs = 5_000) {
   return response
 }
 
+// AGOV sign-in: full-page navigations, the backend redirects to AGOV and back.
+export const LOGIN_URL = '/api/auth/login'
+export const LOGOUT_URL = '/api/auth/logout'
+
+/** The signed-in user { sub, name, email }, or null when nobody is signed in. */
+export async function getMe() {
+  try {
+    return await (await request('/auth/me')).json()
+  } catch (e) {
+    if (e.message === 'HTTP 401') return null
+    throw e
+  }
+}
+
 export async function getHealth() {
   return (await request('/health')).json()
 }

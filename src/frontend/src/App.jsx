@@ -4,6 +4,8 @@ import { AudienceSwitch, DEFAULT_AUDIENCE, isAudience } from './Audience.jsx'
 import {
   currentConversation,
   getHealth,
+  getMe,
+  LOGIN_URL,
   newConversation,
   newTurn,
   resumeConversation,
@@ -15,6 +17,7 @@ import { Composer, MAX_LENGTH, ModelPicker, modelLabel } from './Composer.jsx'
 import { loadConversations, saveConversations, titleOf, upsertConversation } from './history.js'
 import { Icon } from './icons.jsx'
 import Sidebar from './Sidebar.jsx'
+import SignIn from './SignIn.jsx'
 import { speechText } from './speechText.js'
 import VoiceMode from './VoiceMode.jsx'
 
@@ -103,6 +106,26 @@ const WIDE_SCREEN = '(min-width: 900px)'
 
 const MODEL_KEY = 'helvox.model'
 const AUDIENCE_KEY = 'helvox.audience'
+// Demo mode chosen on the sign-in screen: kept for the browser tab (sessionStorage).
+const DEMO_KEY = 'helvox.demo'
+
+const tabStored = {
+  get: (key) => {
+    try {
+      return sessionStorage.getItem(key)
+    } catch {
+      return null
+    }
+  },
+  set: (key, value) => {
+    try {
+      if (value === null) sessionStorage.removeItem(key)
+      else sessionStorage.setItem(key, value)
+    } catch {
+      /* not persisted */
+    }
+  },
+}
 
 // localStorage throws in some private modes: the choice then lasts for the page only.
 const stored = {
@@ -159,6 +182,9 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [health, setHealth] = useState(undefined)
+  const [user, setUser] = useState(null) // signed in with AGOV
+  const [userChecked, setUserChecked] = useState(false)
+  const [demo, setDemo] = useState(() => tabStored.get(DEMO_KEY) === '1')
   const [chosenModel, setChosenModel] = useState(() => stored.get(MODEL_KEY))
   const [audience, setAudience] = useState(() => {
     const saved = stored.get(AUDIENCE_KEY)
@@ -179,6 +205,33 @@ export default function App() {
       .then(setHealth)
       .catch(() => setHealth(null))
   }, [])
+
+  useEffect(() => {
+    if (!health?.auth_configured) return
+    getMe()
+      .then(setUser)
+      .catch(() => setUser(null))
+      .finally(() => setUserChecked(true))
+  }, [health?.auth_configured])
+
+  // Back from AGOV with a refused or failed sign-in.
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('auth_error')) return
+    setError('Sign-in with AGOV failed. Please try again.')
+    url.searchParams.delete('auth_error')
+    window.history.replaceState(null, '', url)
+  }, [])
+
+  const signInNeeded = Boolean(health?.auth_required && !user)
+  // Until /health (and /auth/me when AGOV is configured) answer, nothing is shown.
+  const authReady = health !== undefined && (!health?.auth_configured || userChecked)
+
+  function chooseDemo(on) {
+    tabStored.set(DEMO_KEY, on ? '1' : null)
+    setDemo(on)
+    setError(null)
+  }
 
   // Follow the answer as it streams, unless the user scrolled up to read. The page's
   // very bottom, not the last message: the sticky dock would cover the last lines.
@@ -292,6 +345,10 @@ export default function App() {
   async function sendTyped(text) {
     const content = text.trim()
     if (!content || loading) return
+    if (signInNeeded) {
+      setError('Sign in with AGOV to ask a question.')
+      return
+    }
     setInput('')
     // The turn of the text being written: a dictation into it already used this id.
     const turnId = draftTurn.current
@@ -394,11 +451,20 @@ export default function App() {
     />
   )
 
+  const signInBox = signInNeeded && (
+    <p className="error" role="status">
+      Helvox is open to signed-in users. <a href={LOGIN_URL}>Sign in with AGOV</a>
+    </p>
+  )
+
   const errorBox = error && (
     <p className="error" role="alert">
       {error}
     </p>
   )
+
+  if (!authReady) return <div className="app" />
+  if (!user && !demo) return <SignIn health={health} error={error} onDemo={() => chooseDemo(true)} />
 
   return (
     <div className={`app ${empty ? 'is-empty' : ''}`}>
@@ -410,6 +476,8 @@ export default function App() {
         onSelect={openConversation}
         onNew={startNew}
         onDelete={deleteConversation}
+        auth={{ configured: Boolean(health?.auth_configured), user, demo }}
+        onSignIn={() => chooseDemo(false)}
       />
 
       <div className="page">
@@ -425,6 +493,7 @@ export default function App() {
                 </div>
                 <AudienceSwitch value={audience} onChange={chooseAudience} detailed />
                 <Topics audience={audience} onAsk={sendTyped} />
+                {signInBox}
                 {errorBox}
                 {composer}
               </div>
@@ -474,6 +543,7 @@ export default function App() {
               </div>
             </main>
             <div className="dock">
+              {signInBox}
               {errorBox}
               {composer}
               <p className="dock-note">Helvox can make mistakes: check with the commune before any decision.</p>

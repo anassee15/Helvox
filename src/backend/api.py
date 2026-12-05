@@ -8,10 +8,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from backend import agent, llm, skilder, speech, tracing
+from backend import agent, auth, llm, skilder, speech, tracing
 from backend.schemas import (
     ChatRequest,
     ChatResponse,
@@ -42,6 +42,9 @@ async def lifespan(_: FastAPI):
 # No FastAPI request spans: they would go through the OpenTelemetry provider Langfuse
 # registers, and the agent would become the child of a span that Langfuse never receives.
 app = FastAPI(title="Helvox API", version="0.1.0", lifespan=lifespan, telemetry={"tracing": False})
+auth.install(app)  # AGOV sign-in, when configured
+# The chat and speech routes: open, or for signed-in users only (AGOV_REQUIRE_LOGIN).
+SIGNED_IN = [Depends(auth.require_user)]
 
 
 @app.get("/health")
@@ -53,6 +56,8 @@ def health() -> HealthResponse:
         skilder_configured=skilder.is_configured(),
         tracing_enabled=tracing.is_enabled(),
         speech_configured=speech.is_configured(),
+        auth_configured=auth.is_configured(),
+        auth_required=auth.login_required(),
     )
 
 
@@ -63,7 +68,7 @@ def _check_model(request: ChatRequest) -> None:
 
 
 # Async for the MCP session; the agent runs the blocking LLM calls in threads.
-@app.post("/chat")
+@app.post("/chat", dependencies=SIGNED_IN)
 async def chat(request: ChatRequest) -> ChatResponse:
     _check_model(request)
     try:
@@ -77,7 +82,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
         return ChatResponse(reply=FALLBACK_REPLY, mode="fallback")
 
 
-@app.post("/chat/stream", response_class=StreamingResponse)
+@app.post("/chat/stream", dependencies=SIGNED_IN, response_class=StreamingResponse)
 async def chat_stream(request: ChatRequest) -> StreamingResponse:
     """Same answer as /chat, as Server-Sent Events: the tool calls and the answer
     text arrive as they happen (see agent.answer), then one "done" event carries
@@ -136,7 +141,7 @@ def _id_header(request: Request, header: str) -> str | None:
 
 
 # Raw audio body (the browser's MediaRecorder blob), so no multipart parsing is needed.
-@app.post("/stt")
+@app.post("/stt", dependencies=SIGNED_IN)
 async def stt(request: Request) -> TranscriptResponse:
     audio = await request.body()
     if not audio:
@@ -154,7 +159,7 @@ async def stt(request: Request) -> TranscriptResponse:
     return TranscriptResponse(text=result.text, language=result.language)
 
 
-@app.post("/tts", response_class=Response, responses={200: {"content": {"audio/mpeg": {}}}})
+@app.post("/tts", dependencies=SIGNED_IN, response_class=Response, responses={200: {"content": {"audio/mpeg": {}}}})
 async def tts(body: SpeakRequest, request: Request) -> Response:
     text = speech.speakable(body.text)
     if not text:
