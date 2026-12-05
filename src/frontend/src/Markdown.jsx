@@ -6,6 +6,7 @@ import ReactMarkdown from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
+import rehypeAnswer from './answerFormat.js'
 import { normalizeMath } from './math.js'
 
 function Link({ href, children }) {
@@ -28,9 +29,15 @@ function Table({ children }) {
   )
 }
 
-const COMPONENTS = { a: Link, table: Table }
+// Numbered steps draw their own counters (index.css): a list that starts at 3 starts there.
+function OrderedList({ node, start, ...props }) {
+  const style = start > 1 ? { counterReset: `md-ol ${start - 1}` } : undefined
+  return <ol start={start} style={style} {...props} />
+}
+
+const COMPONENTS = { a: Link, table: Table, ol: OrderedList }
 const REMARK = [remarkGfm, remarkMath]
-const REHYPE = [[rehypeKatex, { throwOnError: false, strict: false }]]
+const REHYPE = [rehypeAnswer, [rehypeKatex, { throwOnError: false, strict: false }]]
 
 /** Memoized: earlier answers are not parsed again while a new one streams. */
 export default memo(function Markdown({ text, className }) {

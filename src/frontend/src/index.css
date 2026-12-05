@@ -855,6 +855,12 @@ button.side-account:hover {
   font-size: 1.12em;
 }
 
+/* A bold line written as a section title ("**Points ouverts :**"), see answerFormat.js. */
+.markdown h3.md-label {
+  margin-top: 1.5em;
+  font-size: 1.02em;
+}
+
 .markdown :is(ul, ol) {
   margin: 0 0 0.8em;
   padding-left: 1.4em;
@@ -877,8 +883,56 @@ button.side-account:hover {
   margin: 0.25em 0 0;
 }
 
-.markdown strong {
+/* Numbered steps: the number in a small round badge. */
+.markdown ol {
+  padding-left: 0;
+  list-style: none;
+  counter-reset: md-ol;
+}
+
+.markdown ol > li {
+  position: relative;
+  margin: 0.45em 0;
+  padding-left: 2.1em;
+  counter-increment: md-ol;
+}
+
+.markdown ol > li::before {
+  content: counter(md-ol);
+  position: absolute;
+  top: 0.36em;
+  left: 0;
+  width: 1.5em;
+  height: 1.5em;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink-2);
+  font-size: 0.76em;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5em;
+  text-align: center;
+}
+
+.markdown strong {
+  color: #fff;
+  font-weight: 600;
+}
+
+/* The closing "indicative, not binding" note, see answerFormat.js. */
+.markdown p.md-disclaimer {
+  margin-top: 1.4em;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: var(--surface);
+  color: var(--mute);
+  font-size: 0.84em;
+  line-height: 1.55;
+}
+
+.markdown p.md-disclaimer strong {
+  color: var(--ink-2);
 }
 
 .markdown blockquote {
@@ -923,16 +977,32 @@ button.side-account:hover {
 }
 
 .markdown table {
-  border-collapse: collapse;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
   font-size: 14px;
   line-height: 1.5;
 }
 
 .markdown :is(th, td) {
-  border: 1px solid var(--line);
-  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 7px 12px;
   text-align: left;
   vertical-align: top;
+}
+
+.markdown :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--line-soft);
+}
+
+.markdown tr:last-child > td {
+  border-bottom: 0;
+}
+
+.markdown tbody tr:nth-child(even) {
+  background: rgb(255 255 255 / 0.02);
 }
 
 .markdown th {
