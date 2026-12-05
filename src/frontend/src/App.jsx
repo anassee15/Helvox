@@ -252,8 +252,13 @@ export default function App() {
       const history = next
         .filter((m) => m.mode !== 'fallback')
         .slice(-MAX_HISTORY)
-        .map(({ role, content }) => ({ role, content: content.slice(0, MAX_LENGTH) }))
-      const { reply, sources, mode, tool_calls } = await streamChat(
+        // The tool calls behind an answer go back too: the agent replays them to the model.
+        .map(({ role, content, toolSteps }) => ({
+          role,
+          content: content.slice(0, MAX_LENGTH),
+          ...(toolSteps?.length && { tool_steps: toolSteps }),
+        }))
+      const { reply, sources, mode, tool_calls, tool_steps } = await streamChat(
         { messages: history, model, turnId, audience },
         (event) => updateAnswer((answer) => applyEvent(answer, event)),
         controller.signal,
@@ -265,6 +270,7 @@ export default function App() {
         sources,
         mode,
         toolCalls: tool_calls,
+        toolSteps: tool_steps,
         language: draft.language,
         turnId,
         audience,
@@ -381,7 +387,7 @@ export default function App() {
         !empty
           ? 'Reply to Helvox…'
           : audience === 'expert'
-            ? 'Plot, zone, regulation article, procedure, affordability… in FR, DE, IT or EN'
+            ? 'Plot, zone, regulation article, procedure, affordability…'
             : 'Ask about a procedure, a plot, a permit… in your own language'
       }
       modelPicker={<ModelPicker health={health} models={models} value={model} onChange={chooseModel} />}

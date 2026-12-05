@@ -9,10 +9,24 @@ from pydantic import BaseModel, Field
 Audience = Literal["citizen", "expert"]
 
 
+class ToolStep(BaseModel):
+    """A successful tool call of an earlier turn, with its result shortened.
+
+    The web app stores them with the answer and sends them back with the history,
+    so the model sees its own earlier calls and their data (see agent._history).
+    """
+
+    name: str = Field(min_length=1, max_length=64)
+    arguments: str = Field(max_length=2000)
+    result: str = Field(max_length=2000)
+
+
 class Message(BaseModel):
     # "system" is deliberately excluded: only the server sets the system prompt.
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=4000)
+    # Assistant messages only: the tool calls that led to this answer.
+    tool_steps: list[ToolStep] = Field(default_factory=list, max_length=12)
 
 
 class ChatRequest(BaseModel):
@@ -45,6 +59,8 @@ class ChatResponse(BaseModel):
     sources: list[Source] = []
     mode: Literal["llm", "fallback"]
     tool_calls: list[ToolCall] = []
+    # To send back with this answer in the history (Message.tool_steps).
+    tool_steps: list[ToolStep] = []
 
 
 class HealthResponse(BaseModel):

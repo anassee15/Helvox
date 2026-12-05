@@ -113,7 +113,7 @@ def complete(
     messages: list[Message],
     name: str = "Apertus",
     temperature: float = 0.2,
-    max_tokens: int = 800,
+    max_tokens: int = 1200,
 ) -> str:
     """One answer without tools."""
     prompt = [{"role": "system", "content": system_prompt}, *(m.model_dump() for m in messages)]
@@ -135,7 +135,7 @@ async def stream(
     tools: list[dict] | None = None,
     name: str = "Apertus",
     temperature: float = 0,
-    max_tokens: int = 800,
+    max_tokens: int = 1200,
     on_text: Callable[[str], None] | None = None,
 ) -> StreamedMessage:
     """One completion streamed token by token: on_text gets each piece of text.

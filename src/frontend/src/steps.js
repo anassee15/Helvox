@@ -41,6 +41,8 @@ export function describeCall(name, argumentsJson) {
       const detail = quoted ? quoted[1] : query.replace(/\s*--.*$/, '')
       return { label: 'Searching the municipal regulations (RPGA)', detail }
     }
+    case 'load_commune_rules':
+      return { label: `Loading the building rules of ${args.commune ?? 'the municipality'}`, detail: args.skill }
     case 'learn':
       return String(args.path ?? '').includes('RPGA')
         ? { label: 'Reading the municipal regulations (RPGA)' }

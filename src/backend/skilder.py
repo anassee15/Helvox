@@ -9,8 +9,14 @@ backend runs that chain itself on each request (about 1 s):
 - the read tools of the configured skills become native functions for Apertus,
   and a call is sent to run_read_tool with the session id added;
 - the skills' instructions are appended to the system prompt;
+- a commune's skill is learned only once the conversation names the commune or
+  a tool result gives the plot's municipality (see "Communes" below);
 - `learn` (skill resources) and `execute_script` (skill scripts) stay available
   to the model, with the session id added.
+
+Communes: Helvox covers a commune when the role lists a skill named
+"<Commune> <REGULATION>", e.g. "Lausanne RPGA". A commune adds itself by
+publishing such a skill in the role: no Helvox code or config changes.
 
 Docs: https://docs.skilder.ai/basics/tool. Skilder is optional: without
 SKILDER_MCP_URL and SKILDER_API_KEY the agent answers without tools.
@@ -34,14 +40,21 @@ CONNECT_TIMEOUT_S = 15.0
 CALL_TIMEOUT_S = 45.0
 MAX_RESULT_CHARS = 12000  # keeps one tool result from filling the model's context
 
+# Skill tools not given to the model. The swisstopo server answers these ÖREB tools
+# only for canton ZH ("Kanton VD wird nicht unterstützt. Verfügbar: ['ZH']", checked
+# 2026-12-05), and Apertus kept calling them for Lausanne plots, up to 5 times per
+# answer. The parcel lookup (swisstopo_map_query) already gives the EGRID.
+HIDDEN_TOOLS = frozenset({"swisstopo_get_egrid", "swisstopo_oereb_at", "swisstopo_get_oereb_extract"})
+
 DEFAULT_ROLE = "Land Development Feasibility"
-DEFAULT_SKILLS = "Swiss parcel and cadastre lookup;Lausanne RPGA"
+# Learned for every request. Communal skills are not listed: they are learned when needed.
+DEFAULT_SKILLS = "Swiss parcel and cadastre lookup"
 # init_skilder takes "one agent-authored sentence, never the user's verbatim message",
 # which labels the session and steers the role Skilder suggests. The agent writes it
 # from the conversation (agent._task_summary); this fixed one is the fallback.
 TASK_SUMMARY = (
-    "Answer a resident's question on whether a plot in Lausanne can be built on: "
-    "parcel and cadastre lookup, zoning, Lausanne RPGA building rules, with cited sources."
+    "Answer a resident's question on whether a plot in Switzerland can be built on: "
+    "parcel and cadastre lookup, zoning, communal building rules, with cited sources."
 )
 
 SESSION_ID = re.compile(r"sks-[A-Za-z0-9-]+")
@@ -51,6 +64,25 @@ TOOL_SECTION = re.compile(
     r"\*\*Input Schema:\*\*\s*```json\n(?P<schema>.*?)\n```",
     re.M | re.S,
 )
+
+
+# The role lists its skills as "### <Skill name>" under "## Available Skills".
+ROLE_SKILL = re.compile(r"^### (.+?)\s*$", re.M)
+# A communal skill is named "<Commune> <REGULATION>": "Lausanne RPGA", "Vevey PGA".
+COMMUNAL_SKILL = re.compile(r"^(?P<commune>.+?) (?P<regulation>[A-Z][A-Z0-9]+[A-Za-z]*)$")
+# Where a tool result names the plot's municipality. Read as text, not JSON: a long
+# result (swisstopo_geocode) is truncated to MAX_RESULT_CHARS and no longer parses.
+# swisstopo_zoning_at, swisstopo_municipality_at, ...: "municipality": "Lausanne"
+MUNICIPALITY_FIELD = re.compile(r'"municipality":\s*"([^"]+)"')
+# swisstopo_geocode, address results: "detail": "chemin des fleurettes 1 1007 lausanne 5586
+# lausanne ch vd" (street, postcode, locality, BFS number, municipality, "ch", canton).
+GEOCODE_DETAIL = re.compile(r'"detail":\s*"[^"]* \d{4} [^"]+? \d{3,4} ([^"]+?) ch [a-z]{2}"')
+
+
+def municipalities(tool_result: str) -> list[str]:
+    """The municipalities a tool result places the plot in, best match first."""
+    found = MUNICIPALITY_FIELD.findall(tool_result) or GEOCODE_DETAIL.findall(tool_result)[:1]
+    return list(dict.fromkeys(found))
 
 
 class SkilderUnavailable(Exception):
@@ -78,6 +110,25 @@ class _Route:
     mcp_tool: str  # run_read_tool, run_write_tool, learn or execute_script
     tool_name: str | None = None  # the workspace tool, for run_*_tool
     skill: str | None = None  # the skill that gave the tool
+    wrapper: str | None = None  # the single object argument the model sees flattened, e.g. "params"
+
+
+def _unwrap(schema: dict) -> tuple[dict, str | None]:
+    """Flatten a schema whose only argument is an object, e.g. {"params": {...}}.
+
+    Apertus writes calls as `[{"tool": {args}}]`. With the extra level the
+    swisstopo tools have, it often drops a closing brace: measured 2026-12-05
+    on the real prompt and tools, 3/5 broken calls with `params`, 5/5 valid
+    flattened. The model sees the inner object; call() wraps it again.
+    """
+    properties = schema.get("properties") or {}
+    if len(properties) != 1:
+        return schema, None
+    (key, inner), = properties.items()
+    if not isinstance(inner, dict) or inner.get("type") != "object" or "properties" not in inner:
+        return schema, None
+    inner = {k: v for k, v in inner.items() if k != "title"}
+    return inner, key
 
 
 def _inline_refs(schema: Any, defs: dict) -> Any:
@@ -133,8 +184,15 @@ class Toolbox:
         self._session_id = ""
         self._routes: dict[str, _Route] = {}
         self._skills: list[str] = []
+        self._sections: list[str] = []
+        # Communal skills the role offers: commune name (lower case) -> skill name.
+        self.communes: dict[str, str] = {}
         self.openai_tools: list[dict] = []
-        self.instructions = ""
+
+    @property
+    def instructions(self) -> str:
+        """The learned skills' instructions, for the system prompt."""
+        return "\n\n".join(self._sections)
 
     async def _raw(
         self,
@@ -199,14 +257,12 @@ class Toolbox:
         self._session_id = match.group(0)
 
         role = os.getenv("SKILDER_ROLE") or DEFAULT_ROLE
-        await self._learn(f"/roles/{role}", label=f"Learn role · {role}")
-        sections = []
+        role_text = await self._learn(f"/roles/{role}", label=f"Learn role · {role}")
+        for name in ROLE_SKILL.findall(role_text):
+            if m := COMMUNAL_SKILL.match(name):
+                self.communes[m.group("commune").lower()] = name
         for skill in _skills():
-            text = await self._learn(f"/{skill}", label=f"Learn skill · {skill}")
-            self._skills.append(skill)
-            self._add_tools(text, skill)
-            # The tool schemas are given as functions: keep only the instructions and resources.
-            sections.append(re.sub(r"\n## Available Tools\n.*?(?=\n## |\Z)", "\n", text, flags=re.S))
+            await self.learn_skill(skill)
 
         self._routes["learn"] = _Route("learn")
         self.openai_tools.append(_function(
@@ -225,12 +281,26 @@ class Toolbox:
                 {"properties": {"path": {"type": "string", "description": "Script path and arguments"}},
                  "required": ["path"]},
             ))
-        self.instructions = "\n\n".join(sections)
+
+    async def learn_skill(self, skill: str) -> None:
+        """Learn a skill: its tools become functions, its instructions join the prompt."""
+        text = await self._learn(f"/{skill}", label=f"Learn skill · {skill}")
+        self._skills.append(skill)
+        self._add_tools(text, skill)
+        # The tool schemas are given as functions: keep only the instructions and resources.
+        self._sections.append(re.sub(r"\n## Available Tools\n.*?(?=\n## |\Z)", "\n", text, flags=re.S))
+
+    def communes_named_in(self, text: str) -> list[str]:
+        """The covered communes a text names, e.g. "Lausanne" but not "Mont-sur-Lausanne"."""
+        return [
+            commune for commune in self.communes
+            if re.search(rf"(?<![\w-]){re.escape(commune)}(?![\w-])", text, re.I)
+        ]
 
     def _add_tools(self, skill_text: str, skill: str) -> None:
         for m in TOOL_SECTION.finditer(skill_text):
             name, mode = m.group("name"), m.group("mode")
-            if name in self._routes or (mode == "write" and not _allows_write()):
+            if name in self._routes or name in HIDDEN_TOOLS or (mode == "write" and not _allows_write()):
                 continue
             try:
                 schema = json.loads(m.group("schema"))
@@ -238,7 +308,8 @@ class Toolbox:
                 continue  # a tool we can't describe is a tool the model can't call correctly
             schema = _inline_refs(schema, schema.get("$defs", {}))
             schema.pop("title", None)
-            self._routes[name] = _Route(f"run_{mode}_tool", name, skill)
+            schema, wrapper = _unwrap(schema)
+            self._routes[name] = _Route(f"run_{mode}_tool", name, skill, wrapper)
             self.openai_tools.append(_function(name, _short_description(m.group("body")), schema))
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
@@ -247,12 +318,16 @@ class Toolbox:
             return f"ERROR: unknown tool {name!r}. Available: {', '.join(sorted(self._routes))}"
         skill = route.skill
         if route.tool_name:
-            payload = {"tool_name": route.tool_name, "tool_input": arguments}
+            # The skill instructions still show the wrapped form ({"params": {...}}):
+            # a call that copies it is passed on as is.
+            wrapped = route.wrapper is None or list(arguments) == [route.wrapper]
+            tool_input = arguments if wrapped else {route.wrapper: arguments}
+            payload = {"tool_name": route.tool_name, "tool_input": tool_input}
         else:
             path = str(arguments.get("path", ""))
             skill = next((s for s in self._skills if path.startswith(f"/{s}/")), None)
             if skill is None:
-                return "ERROR: the path must start with a learned skill, e.g. /Lausanne RPGA/..."
+                return "ERROR: the path must start with a learned skill: " + ", ".join(self._skills)
             payload = {"path": path}
         text, _ = await self._raw(
             route.mcp_tool, {**payload, "sessionId": self._session_id},

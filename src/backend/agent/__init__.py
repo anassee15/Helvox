@@ -37,7 +37,7 @@ from pathlib import Path
 from langfuse import propagate_attributes
 
 from backend import llm, skilder, tracing
-from backend.schemas import Audience, ChatResponse, Message, ToolCall
+from backend.schemas import Audience, ChatResponse, Message, ToolCall, ToolStep
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -60,7 +60,7 @@ AUDIENCE_PROMPTS: dict[str, str] = {
 TOOLS_PROMPT = _read("prompt_tools.md")
 # Output tokens per LLM step: an expert answer (facts, analysis, open points with
 # their references) was cut at 800 tokens, a citizen answer is meant to stay short.
-MAX_TOKENS: dict[str, int] = {"citizen": 800, "expert": 2000}
+MAX_TOKENS: dict[str, int] = {"citizen": 1200, "expert": 2000}
 NO_TOOLS_PROMPT = _read("prompt_no_tools.md")
 PROMPT_TASK_SUMMARY = (PROMPTS / "prompt_task_summary.md").read_text(encoding="utf-8")
 
@@ -71,6 +71,21 @@ SUMMARY_MAX_CHARS = 400
 # Amounts, incomes, house and parcel numbers are hidden from the summary writer,
 # so it cannot copy them: "100 000 CHF", "900'000", "12" all become "…".
 NUMBER = re.compile(r"\d(?:[\d'’., \u00a0\u202f]*\d)?")
+
+# The step shown when the agent learns a commune's skill (not a function the model calls).
+LOAD_COMMUNE = "load_commune_rules"
+
+# History: the tool calls of the last answers are replayed to the model as real
+# tool messages. Without them it saw its earlier turns as plain text answers, and
+# on a follow-up ("and how many floors?", "and at avenue de Cour 33?") it imitated
+# them: it answered from memory or announced a lookup without calling the tool.
+REPLAYED_ANSWERS = 2  # older answers keep only their text, to bound the context
+STEP_RESULT_CHARS = 1500  # per replayed result: the parcel, zone and article stay in
+MAX_TOOL_STEPS = 12  # per answer, as Message.tool_steps allows
+
+# A tool that fails this many times in a row is withdrawn for the rest of the answer:
+# Apertus otherwise retried a failing tool with the same arguments, up to 5 times.
+MAX_FAILURES_IN_A_ROW = 2
 
 # A parcel question takes about 4 tool steps (geocode, parcel, zone, RPGA article).
 MAX_STEPS = 10
@@ -170,7 +185,7 @@ async def _answer(messages: list[Message], emit: Emit, audience: Audience) -> Ch
         stream = _AnswerStream(emit)
         message = await llm.stream(
             [{"role": "system", "content": _system_prompt(audience)},
-             *(m.model_dump() for m in messages)],
+             *({"role": m.role, "content": m.content} for m in messages)],
             temperature=0.2, max_tokens=MAX_TOKENS[audience], on_text=stream.feed,
         )
         stream.flush()
@@ -217,20 +232,30 @@ async def _tool_loop(
     messages: list[Message], toolbox: skilder.Toolbox, emit: Emit, audience: Audience
 ) -> ChatResponse:
     langfuse = tracing.langfuse()
+    trace: list[ToolCall] = []
+    communes = _Communes(toolbox, emit, trace)
+    # A commune the user names is learned before the first step, so its rules
+    # are in the prompt from the start, as when they were always loaded.
+    await communes.learn(toolbox.communes_named_in(" ".join(m.content for m in messages if m.role == "user")))
+    # ...and so is the commune an earlier answer found the plot in.
+    await communes.learn([c for m in messages for s in m.tool_steps for c in skilder.municipalities(s.result)[:1]])
+    steps: list[ToolStep] = []
     prompt: list[dict] = [
         {"role": "system", "content": _system_prompt(audience, toolbox.instructions)},
-        *(m.model_dump() for m in messages),
+        *_history(messages),
     ]
-    known_tools = {t["function"]["name"] for t in toolbox.openai_tools}
-    trace: list[ToolCall] = []
+    failures: dict[str, int] = {}  # tool -> failures in a row
+    withdrawn: set[str] = set()
     for step in range(1, MAX_STEPS + 1):
+        tools = [t for t in toolbox.openai_tools if t["function"]["name"] not in withdrawn]
+        known_tools = {t["function"]["name"] for t in tools}
         with langfuse.start_as_current_observation(name=f"Step {step}", as_type="chain") as span:
-            calls, text = await _next_step(prompt, toolbox, step, emit, MAX_TOKENS[audience])
+            calls, text = await _next_step(prompt, tools, step, emit, MAX_TOKENS[audience])
             if not calls:
                 span.update(name=f"Step {step} · answer")
                 reply = _final_text(text)
                 span.update(output=reply)
-                return ChatResponse(reply=reply, mode="llm", tool_calls=trace)
+                return ChatResponse(reply=reply, mode="llm", tool_calls=trace, tool_steps=steps[:MAX_TOOL_STEPS])
 
             span.update(name=f"Step {step} · " + ", ".join(name for _, name, _ in calls))
             prompt.append({
@@ -247,10 +272,91 @@ async def _tool_loop(
                 logger.info("tool %s(%s) -> %s", name, raw_args, result[:200])
                 trace.append(ToolCall(name=name, arguments=raw_args, ok=not result.startswith("ERROR")))
                 emit({"type": "tool_end", **trace[-1].model_dump()})
+                failures[name] = 0 if trace[-1].ok else failures.get(name, 0) + 1
+                if failures[name] >= MAX_FAILURES_IN_A_ROW and name in known_tools:
+                    withdrawn.add(name)
+                    logger.warning("tool %s withdrawn after %d failures in a row", name, failures[name])
+                    result += (f"\n\nNote: {name} failed {failures[name]} times in a row, it is no longer "
+                               "available in this answer. Continue with your other tools, or say what is missing.")
+                # The plot's commune is known: learn its skill, or say it is not covered.
+                note = await communes.learn(skilder.municipalities(result)[:1], from_tool=True)
+                if note:
+                    result += f"\n\nNote: {note}"
+                    prompt[0]["content"] = _system_prompt(audience, toolbox.instructions)
                 prompt.append({"role": "tool", "tool_call_id": call_id, "content": result})
+                if trace[-1].ok:
+                    steps.append(ToolStep(name=name, arguments=raw_args[:2000], result=_shorten(result)))
             span.update(output=[c.model_dump() for c in trace[-len(calls):]])
 
     raise llm.LLMUnavailable(f"no final answer after {MAX_STEPS} tool steps")
+
+
+def _history(messages: list[Message]) -> list[dict]:
+    """The conversation for the model, with the tool calls of the last answers.
+
+    Each replayed call is an assistant tool call followed by its (shortened)
+    result, then the answer text, as in the turn where it happened.
+    """
+    replayed = {i for i, m in enumerate(messages) if m.role == "assistant" and m.tool_steps}
+    replayed = set(sorted(replayed)[-REPLAYED_ANSWERS:])
+    history: list[dict] = []
+    for i, m in enumerate(messages):
+        for j, s in enumerate(m.tool_steps if i in replayed else []):
+            try:
+                json.loads(s.arguments)  # the web app sent it back: a provider rejects bad JSON
+            except ValueError:
+                continue
+            call_id = f"history-{i}-{j}"
+            history.append({"role": "assistant", "content": None, "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": s.name, "arguments": s.arguments}}
+            ]})
+            history.append({"role": "tool", "tool_call_id": call_id, "content": s.result})
+        history.append({"role": m.role, "content": m.content})
+    return history
+
+
+def _shorten(result: str) -> str:
+    if len(result) <= STEP_RESULT_CHARS:
+        return result
+    return result[:STEP_RESULT_CHARS] + "\n[shortened]"
+
+
+class _Communes:
+    """Learns the skills of the communes a conversation is about, once each."""
+
+    def __init__(self, toolbox: skilder.Toolbox, emit: Emit, trace: list[ToolCall]):
+        self.toolbox, self.emit, self.trace = toolbox, emit, trace
+        self.seen: set[str] = set()
+
+    async def learn(self, communes: list[str], from_tool: bool = False) -> str:
+        """Learn the skills of new communes; returns a note for the model ("" if none)."""
+        notes = []
+        for commune in communes:
+            key = commune.lower()
+            if key in self.seen:
+                continue
+            self.seen.add(key)
+            name = commune.title() if commune.islower() else commune
+            skill = self.toolbox.communes.get(key)
+            if skill is None:
+                if from_tool:
+                    notes.append(f"Helvox has no skill for the commune of {name} yet: its communal rules are not available.")
+                continue
+            if skill in self.toolbox.skills:
+                continue
+            args = json.dumps({"commune": name, "skill": skill}, ensure_ascii=False)
+            self.emit({"type": "tool_start", "name": LOAD_COMMUNE, "arguments": args})
+            try:
+                await self.toolbox.learn_skill(skill)
+                ok = True
+                notes.append(f'The plot is in {name}: the skill "{skill}" is now learned, follow its instructions.')
+            except skilder.SkilderUnavailable as e:
+                logger.warning("could not learn the skill of %s: %s", name, e)
+                ok = False
+                notes.append(f"The rules of the commune of {name} could not be loaded.")
+            self.trace.append(ToolCall(name=LOAD_COMMUNE, arguments=args, ok=ok))
+            self.emit({"type": "tool_end", **self.trace[-1].model_dump()})
+        return " ".join(notes)
 
 
 async def _run_tool(toolbox: skilder.Toolbox, known: set[str], name: str, raw_args: str) -> str:
@@ -326,7 +432,7 @@ class _AnswerStream:
 
 
 async def _next_step(
-    prompt: list[dict], toolbox: skilder.Toolbox, step: int, emit: Emit, max_tokens: int
+    prompt: list[dict], tools: list[dict], step: int, emit: Emit, max_tokens: int
 ) -> tuple[list[tuple[str, str, str]], str]:
     """Ask the model for its next step: tool calls (id, name, JSON args), or the answer text."""
     for attempt in range(1, 2 + LEAK_RETRIES):
@@ -335,7 +441,7 @@ async def _next_step(
         temperature = 0 if attempt == 1 else RETRY_TEMPERATURE
         stream = _AnswerStream(emit)
         message = await llm.stream(
-            prompt, toolbox.openai_tools, name, temperature, max_tokens, on_text=stream.feed
+            prompt, tools, name, temperature, max_tokens, on_text=stream.feed
         )
         calls, text = message.tool_calls, message.content
         if not calls:

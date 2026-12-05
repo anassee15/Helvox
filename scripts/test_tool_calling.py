@@ -86,7 +86,7 @@ def client() -> OpenAI:
 
 def create(c: OpenAI, history: list[dict], stream: bool = False):
     return c.chat.completions.create(model=model_name(), messages=history, tools=TOOLS,
-                                     tool_choice="auto", temperature=0, max_tokens=800, stream=stream)
+                                     tool_choice="auto", temperature=0, max_tokens=1200, stream=stream)
 
 
 def calls_of(message) -> list[dict]:
